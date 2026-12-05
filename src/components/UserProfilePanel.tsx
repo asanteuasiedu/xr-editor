@@ -13,11 +13,11 @@ import {
   TrashIcon,
   UploadIcon
 } from './icons';
-import type { CloudProject } from '../types/cloudProject';
+import type { SavedProjectSummary } from '../types/cloudProject';
 
 type UserProfilePanelProps = {
   isOpen: boolean;
-  projects: CloudProject[];
+  projects: SavedProjectSummary[];
   loading: boolean;
   error: string | null;
   currentProjectId: string | null;
@@ -25,8 +25,8 @@ type UserProfilePanelProps = {
   onRefresh: () => void;
   onEditProfile: () => void;
   onOpenProject: (projectId: string) => void;
-  onViewAnalytics: (project: CloudProject) => void;
-  onManageClassrooms: (project: CloudProject) => void;
+  onViewAnalytics: (project: SavedProjectSummary) => void;
+  onManageClassrooms: (project: SavedProjectSummary) => void;
   onDeleteProject: (projectId: string) => void;
   onToggleProjectStatus: (projectId: string, status: 'draft' | 'published') => void;
   onCreateProjectFromUpload: (file: File) => Promise<void>;
@@ -249,6 +249,12 @@ function UserProfilePanel({
             </p>
           ) : null}
 
+          {!loading && !error && projects.length === 0 ? (
+            <p className="auth-modal-status" role="status">
+              No saved experiences yet. Create one below to get started.
+            </p>
+          ) : null}
+
           {creationError ? (
             <p className="auth-modal-status auth-modal-status-error" role="status" aria-live="polite">
               {creationError}
@@ -407,13 +413,9 @@ function UserProfilePanel({
                       onClick={() => onOpenProject(project.id)}
                     >
                       <div className="profile-experience-media">
-                        {project.thumbnail_url ? (
-                          <img src={project.thumbnail_url} alt={project.title || 'Saved experience preview'} />
-                        ) : (
-                          <div className="profile-experience-placeholder" aria-hidden="true">
-                            <span>360</span>
-                          </div>
-                        )}
+                        <div className="profile-experience-placeholder" aria-hidden="true">
+                          <span>360</span>
+                        </div>
                         <div className="profile-experience-media-overlay" />
                         <div className="profile-experience-topline">
                           <span className={`profile-experience-status profile-experience-status-${projectStatus}`}>

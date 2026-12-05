@@ -22,6 +22,13 @@ export type CloudProject = CloudProjectSummary & {
   project_data: Project;
 };
 
+export type SavedProjectSummary = Pick<
+  CloudProjectSummary,
+  'id' | 'user_id' | 'title' | 'description' | 'status' | 'created_at' | 'updated_at'
+>;
+
+export type CloudProjectAnalytics = SavedProjectSummary & Partial<Pick<CloudProject, 'project_data' | 'thumbnail_url'>>;
+
 export type CloudProjectWithProfile = CloudProjectSummary & {
   creator_profile?: CloudProjectCreatorProfile | null;
 };

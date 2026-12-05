@@ -4,9 +4,13 @@ import type {
   CloudProject,
   CloudProjectCreatorProfile,
   CloudProjectSummary,
-  CloudProjectWithProfile
+  CloudProjectWithProfile,
+  SavedProjectSummary
 } from '../types/cloudProject';
 import { validateProjectData } from '../utils/validation';
+
+const PROJECT_LIST_TIMEOUT_MS = 15_000;
+const PROJECT_DETAIL_TIMEOUT_MS = 60_000;
 
 type SaveProjectToCloudParams = {
   userId: string;
@@ -54,6 +58,8 @@ type ProjectSummaryRow = {
   updated_at: string;
 };
 
+type SavedProjectSummaryRow = Omit<ProjectSummaryRow, 'thumbnail_url'>;
+
 type PublicCreatorProfileRow = {
   user_id: string;
   display_name: string | null;
@@ -77,6 +83,58 @@ function requireSupabaseClient() {
   }
 
   return supabase;
+}
+
+async function withProjectRequestTimeout<T>(
+  request: (signal: AbortSignal) => PromiseLike<T>,
+  timeoutMs: number
+): Promise<T> {
+  const controller = new AbortController();
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      Promise.resolve(request(controller.signal)),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          reject(Object.assign(new Error('Project request timed out.'), { code: 'CLOUD_PROJECT_TIMEOUT' }));
+          controller.abort();
+        }, timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
+function logProjectRequestError(
+  operation: string,
+  error: { code?: string; message?: string },
+  status: number,
+  project?: Project
+) {
+  console.error('[cloud-projects] request failed', {
+    operation,
+    status,
+    code: error.code || null,
+    message: error.message?.slice(0, 240).replace(/data:[^\s]*/gi, '[redacted data URL]') || null,
+    ...(project ? {
+      sceneCount: project.scenes.length,
+      inlinePanoramaCharacters: project.scenes.reduce(
+        (total, scene) => total + (scene.panoramaUrl.startsWith('data:') ? scene.panoramaUrl.length : 0),
+        0
+      )
+    } : {})
+  });
+}
+
+function projectRequestError(
+  error: { code?: string; message?: string; details?: string; hint?: string },
+  status: number
+) {
+  return { code: error.code, message: error.message, details: error.details, hint: error.hint, status };
 }
 
 function normalizeOptionalText(value: string | null | undefined) {
@@ -105,6 +163,18 @@ function mapProjectSummaryRow(row: ProjectSummaryRow): CloudProjectSummary {
     description: row.description,
     status: row.status === 'published' ? 'published' : 'draft',
     thumbnail_url: row.thumbnail_url,
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  };
+}
+
+function mapSavedProjectSummaryRow(row: SavedProjectSummaryRow): SavedProjectSummary {
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    title: row.title,
+    description: row.description,
+    status: row.status === 'published' ? 'published' : 'draft',
     created_at: row.created_at,
     updated_at: row.updated_at
   };
@@ -165,7 +235,7 @@ export async function saveProjectToCloud({
   }
 
   if (existingProjectId) {
-    const { data, error } = await client
+    const { data, error, status: responseStatus } = await client
       .from('projects')
       .update(payload)
       .eq('id', existingProjectId)
@@ -174,13 +244,14 @@ export async function saveProjectToCloud({
       .single();
 
     if (error) {
-      throw error;
+      logProjectRequestError('update', error, responseStatus, project);
+      throw projectRequestError(error, responseStatus);
     }
 
     return mapProjectRow(data as ProjectRow);
   }
 
-  const { data, error } = await client
+  const { data, error, status: responseStatus } = await client
     .from('projects')
     .insert({
       ...payload,
@@ -190,38 +261,31 @@ export async function saveProjectToCloud({
     .single();
 
   if (error) {
-    throw error;
+    logProjectRequestError('insert', error, responseStatus, project);
+    throw projectRequestError(error, responseStatus);
   }
 
   return mapProjectRow(data as ProjectRow);
 }
 
-export async function loadUserProjects(userId: string): Promise<CloudProject[]> {
+export async function loadUserProjects(userId: string): Promise<SavedProjectSummary[]> {
   const client = requireSupabaseClient();
-  const { data, error } = await client
-    .from('projects')
-    .select('*')
-    .eq('user_id', userId)
-    .order('updated_at', { ascending: false });
+  const { data, error, status } = await withProjectRequestTimeout(
+    (signal) => client
+      .from('projects')
+      .select('id,user_id,title,description,status,created_at,updated_at')
+      .eq('user_id', userId)
+      .order('updated_at', { ascending: false })
+      .abortSignal(signal),
+    PROJECT_LIST_TIMEOUT_MS
+  );
 
   if (error) {
-    throw error;
+    logProjectRequestError('list', error, status);
+    throw projectRequestError(error, status);
   }
 
-  const projects: CloudProject[] = [];
-
-  for (const row of (data ?? []) as ProjectRow[]) {
-    try {
-      projects.push(mapProjectRow(row));
-    } catch (mappingError) {
-      console.warn('[cloud-projects] skipping invalid stored project', {
-        projectId: row.id,
-        error: mappingError instanceof Error ? mappingError.message : 'Unknown project validation failure.'
-      });
-    }
-  }
-
-  return projects;
+  return ((data ?? []) as SavedProjectSummaryRow[]).map(mapSavedProjectSummaryRow);
 }
 
 export async function loadPublishedProjects(
@@ -359,15 +423,20 @@ export async function loadPublishedProjectById(projectId: string): Promise<Cloud
 
 export async function loadCloudProject({ userId, projectId }: LoadCloudProjectParams): Promise<CloudProject> {
   const client = requireSupabaseClient();
-  const { data, error } = await client
-    .from('projects')
-    .select('*')
-    .eq('id', projectId)
-    .eq('user_id', userId)
-    .single();
+  const { data, error, status } = await withProjectRequestTimeout(
+    (signal) => client
+      .from('projects')
+      .select('*')
+      .eq('id', projectId)
+      .eq('user_id', userId)
+      .abortSignal(signal)
+      .single(),
+    PROJECT_DETAIL_TIMEOUT_MS
+  );
 
   if (error) {
-    throw error;
+    logProjectRequestError('open', error, status);
+    throw projectRequestError(error, status);
   }
 
   return mapProjectRow(data as ProjectRow);

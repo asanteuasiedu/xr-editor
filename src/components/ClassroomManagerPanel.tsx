@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { CloudProject } from '../types/cloudProject';
+import type { SavedProjectSummary } from '../types/cloudProject';
 import type { ProjectClassroom } from '../types/classroom';
 import { getClassroomShareUrl } from '../utils/classroomLinks';
 import {
@@ -13,7 +13,7 @@ import {
 } from './icons';
 
 type ClassroomManagerPanelProps = {
-  project: CloudProject | null;
+  project: SavedProjectSummary | null;
   classrooms: ProjectClassroom[];
   loading: boolean;
   error?: string | null;

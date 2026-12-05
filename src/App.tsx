@@ -36,7 +36,7 @@ import {
 import { isSupabaseConfigured } from './lib/supabaseClient';
 import type { ProjectAnalyticsEvent } from './types/analytics';
 import type { ProjectClassroom } from './types/classroom';
-import type { CloudProject, CloudProjectWithProfile } from './types/cloudProject';
+import type { CloudProject, CloudProjectAnalytics, CloudProjectWithProfile, SavedProjectSummary } from './types/cloudProject';
 import type { ExternalFeaturedExperience } from './types/externalExperience';
 import type { Hotspot, HotspotPolygonPoint, Project } from './types/project';
 import {
@@ -174,11 +174,23 @@ function getErrorHintLike(error: unknown) {
 }
 
 function getFriendlyCloudProjectErrorMessage(error: unknown) {
-  if (!(error instanceof Error)) {
-    return 'Cloud project actions could not be completed right now.';
+  const normalized = `${getErrorMessageLike(error)} ${getErrorDetailsLike(error)}`.trim().toLowerCase();
+  const code = getErrorCodeLike(error);
+  const status = error && typeof error === 'object' && 'status' in error
+    ? (error as { status?: unknown }).status
+    : undefined;
+
+  if (code === 'CLOUD_PROJECT_TIMEOUT' || code === '57014' || normalized.includes('timed out')) {
+    return 'The project request timed out. Please try again.';
   }
 
-  const normalized = error.message.trim().toLowerCase();
+  if (status === 401 || code.startsWith('PGRST30') || normalized.includes('jwt expired')) {
+    return 'Your session has expired. Sign in again to access your saved projects.';
+  }
+
+  if (status === 413 || normalized.includes('payload too large') || normalized.includes('request entity too large')) {
+    return 'This project is too large to save right now. Try a smaller scene image.';
+  }
 
   if (
     normalized.includes('relation \"projects\" does not exist') ||
@@ -188,22 +200,35 @@ function getFriendlyCloudProjectErrorMessage(error: unknown) {
   }
 
   if (
+    status === 403 ||
+    code === '42501' ||
     normalized.includes('row-level security') ||
     normalized.includes('permission denied') ||
     normalized.includes('violates row-level security policy')
   ) {
-    return 'Project permissions are not configured correctly in Supabase yet.';
+    return 'You do not have permission to access this project. Check that you are signed in to the right account.';
   }
 
   if (normalized.includes('authentication is not configured')) {
     return 'Cloud project saving is not configured yet. Add the Supabase Vite environment variables to continue.';
   }
 
-  if (normalized.includes('json')) {
+  if (
+    normalized.includes('failed to fetch') ||
+    normalized.includes('fetch failed') ||
+    normalized.includes('networkerror') ||
+    normalized.includes('network error') ||
+    normalized.includes('network request failed') ||
+    normalized.includes('load failed')
+  ) {
+    return 'Could not connect to project storage. Check your connection and try again.';
+  }
+
+  if (normalized.includes('json') || normalized.includes('stored cloud project data is invalid')) {
     return 'This project could not be loaded from cloud storage because its saved data is invalid.';
   }
 
-  return error.message;
+  return 'Cloud project actions could not be completed right now. Please try again.';
 }
 
 function getFriendlyAnalyticsErrorMessage(error: unknown) {
@@ -584,7 +609,7 @@ function App() {
   const [activeAnalyticsProjectOwnerId, setActiveAnalyticsProjectOwnerId] = useState<string | null>(null);
   const [activeAnalyticsProjectSource, setActiveAnalyticsProjectSource] = useState<AnalyticsProjectSource>(null);
   const [cloudSaveStatus, setCloudSaveStatus] = useState<CloudSaveStatus>('idle');
-  const [cloudProjects, setCloudProjects] = useState<CloudProject[]>([]);
+  const [cloudProjects, setCloudProjects] = useState<SavedProjectSummary[]>([]);
   const [cloudProjectsStatus, setCloudProjectsStatus] = useState<CloudProjectsStatus>('idle');
   const [cloudProjectsError, setCloudProjectsError] = useState<string | null>(null);
   const [publishedProjects, setPublishedProjects] = useState<CloudProjectWithProfile[]>([]);
@@ -593,11 +618,13 @@ function App() {
   const [viewingPublishedProjectId, setViewingPublishedProjectId] = useState<string | null>(null);
   const [viewingPublishedProjectOwnerId, setViewingPublishedProjectOwnerId] = useState<string | null>(null);
   const [activeClassroom, setActiveClassroom] = useState<ProjectClassroom | null>(null);
-  const [analyticsProject, setAnalyticsProject] = useState<CloudProject | null>(null);
+  const [analyticsProject, setAnalyticsProject] = useState<CloudProjectAnalytics | null>(null);
   const [analyticsEvents, setAnalyticsEvents] = useState<ProjectAnalyticsEvent[]>([]);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
-  const [classroomManagerProject, setClassroomManagerProject] = useState<CloudProject | null>(null);
+  const [analyticsDetailsLoading, setAnalyticsDetailsLoading] = useState(false);
+  const [analyticsDetailsError, setAnalyticsDetailsError] = useState<string | null>(null);
+  const [classroomManagerProject, setClassroomManagerProject] = useState<SavedProjectSummary | null>(null);
   const [projectClassrooms, setProjectClassrooms] = useState<ProjectClassroom[]>([]);
   const [projectClassroomsLoading, setProjectClassroomsLoading] = useState(false);
   const [projectClassroomsError, setProjectClassroomsError] = useState<string | null>(null);
@@ -635,6 +662,8 @@ function App() {
   const arVideoRef = useRef<HTMLVideoElement | null>(null);
   const arStreamRef = useRef<MediaStream | null>(null);
   const hasMountedRef = useRef(false);
+  const cloudProjectsRequestIdRef = useRef(0);
+  const analyticsRequestIdRef = useRef(0);
   const noticeTimeoutRef = useRef<number | null>(null);
   const previewHotspotPulseTimeoutRef = useRef<number | null>(null);
   const previousAppModeRef = useRef<AppMode>('edit');
@@ -652,6 +681,11 @@ function App() {
   const completedProjectSessionKeyRef = useRef<string | null>(null);
   const initialClassroomSlugRef = useRef(initialClassroomSlug);
   const hasResolvedInitialClassroomRouteRef = useRef(false);
+
+  useEffect(() => () => {
+    cloudProjectsRequestIdRef.current += 1;
+    analyticsRequestIdRef.current += 1;
+  }, [user?.id]);
 
   const showTemporaryNotice = useCallback((message: string, durationMs = 2200) => {
     setNoticeMessage(message);
@@ -774,6 +808,7 @@ function App() {
   }, [user]);
 
   const refreshCloudProjects = useCallback(async () => {
+    const requestId = ++cloudProjectsRequestIdRef.current;
     if (!user?.id) {
       setCloudProjects([]);
       setCloudProjectsStatus('idle');
@@ -786,9 +821,15 @@ function App() {
 
     try {
       const projects = await loadUserProjects(user.id);
+      if (requestId !== cloudProjectsRequestIdRef.current) {
+        return;
+      }
       setCloudProjects(projects);
       setCloudProjectsStatus('ready');
     } catch (error) {
+      if (requestId !== cloudProjectsRequestIdRef.current) {
+        return;
+      }
       setCloudProjects([]);
       setCloudProjectsStatus('error');
       setCloudProjectsError(getFriendlyCloudProjectErrorMessage(error));
@@ -800,18 +841,34 @@ function App() {
       return;
     }
 
+    if (isMyProjectsModalOpen) {
+      void refreshCloudProjects();
+      return;
+    }
+    setCloudProjectsStatus('loading');
+    setCloudProjectsError(null);
     setIsMyProjectsModalOpen(true);
-    void refreshCloudProjects();
-  }, [refreshCloudProjects, user]);
+  }, [isMyProjectsModalOpen, refreshCloudProjects, user]);
 
   const handleOpenMyProjects = useCallback(() => {
     if (!user) {
       return;
     }
 
+    if (isMyProjectsModalOpen) {
+      void refreshCloudProjects();
+      return;
+    }
+    setCloudProjectsStatus('loading');
+    setCloudProjectsError(null);
     setIsMyProjectsModalOpen(true);
-    void refreshCloudProjects();
-  }, [refreshCloudProjects, user]);
+  }, [isMyProjectsModalOpen, refreshCloudProjects, user]);
+
+  useEffect(() => {
+    if (isMyProjectsModalOpen && user?.id) {
+      void refreshCloudProjects();
+    }
+  }, [isMyProjectsModalOpen, refreshCloudProjects, user?.id]);
 
   const handleCloseMyProjectsModal = useCallback(() => {
     setIsMyProjectsModalOpen(false);
@@ -878,10 +935,13 @@ function App() {
   }, []);
 
   const handleCloseAnalyticsDashboard = useCallback(() => {
+    analyticsRequestIdRef.current += 1;
     setAnalyticsProject(null);
     setAnalyticsEvents([]);
     setAnalyticsLoading(false);
     setAnalyticsError(null);
+    setAnalyticsDetailsLoading(false);
+    setAnalyticsDetailsError(null);
   }, []);
 
   const loadAnalyticsForProject = useCallback(async (projectId: string) => {
@@ -890,46 +950,87 @@ function App() {
     });
   }, []);
 
+  const loadAnalyticsProjectDetails = useCallback(
+    async (cloudProject: SavedProjectSummary, userId: string, requestId: number) => {
+      setAnalyticsDetailsLoading(true);
+      setAnalyticsDetailsError(null);
+
+      try {
+        const fullProject = await loadCloudProject({ userId, projectId: cloudProject.id });
+        if (requestId === analyticsRequestIdRef.current) {
+          setAnalyticsProject((current) => current?.id === fullProject.id ? fullProject : current);
+        }
+      } catch (error) {
+        if (requestId === analyticsRequestIdRef.current) {
+          setAnalyticsDetailsError(`Scene details could not be loaded. ${getFriendlyCloudProjectErrorMessage(error)}`);
+        }
+      } finally {
+        if (requestId === analyticsRequestIdRef.current) {
+          setAnalyticsDetailsLoading(false);
+        }
+      }
+    },
+    []
+  );
+
   const handleViewProjectAnalytics = useCallback(
-    async (cloudProject: CloudProject) => {
-      if (!user?.id) {
+    async (cloudProject: SavedProjectSummary) => {
+      if (!user?.id || cloudProject.user_id !== user.id) {
         return;
       }
 
+      const requestId = ++analyticsRequestIdRef.current;
       setAnalyticsProject(cloudProject);
       setAnalyticsEvents([]);
       setAnalyticsLoading(true);
       setAnalyticsError(null);
+      void loadAnalyticsProjectDetails(cloudProject, user.id, requestId);
 
       try {
         const events = await loadAnalyticsForProject(cloudProject.id);
-        setAnalyticsEvents(events);
+        if (requestId === analyticsRequestIdRef.current) {
+          setAnalyticsEvents(events);
+        }
       } catch (error) {
-        setAnalyticsError(getFriendlyAnalyticsErrorMessage(error));
+        if (requestId === analyticsRequestIdRef.current) {
+          setAnalyticsError(getFriendlyAnalyticsErrorMessage(error));
+        }
       } finally {
-        setAnalyticsLoading(false);
+        if (requestId === analyticsRequestIdRef.current) {
+          setAnalyticsLoading(false);
+        }
       }
     },
-    [loadAnalyticsForProject, user?.id]
+    [loadAnalyticsForProject, loadAnalyticsProjectDetails, user?.id]
   );
 
   const handleRefreshProjectAnalytics = useCallback(async () => {
-    if (!user?.id || !analyticsProject) {
+    if (!user?.id || !analyticsProject || analyticsProject.user_id !== user.id) {
       return;
     }
 
+    const requestId = analyticsRequestIdRef.current;
     setAnalyticsLoading(true);
     setAnalyticsError(null);
+    if (!analyticsProject.project_data) {
+      void loadAnalyticsProjectDetails(analyticsProject, user.id, requestId);
+    }
 
     try {
       const events = await loadAnalyticsForProject(analyticsProject.id);
-      setAnalyticsEvents(events);
+      if (requestId === analyticsRequestIdRef.current) {
+        setAnalyticsEvents(events);
+      }
     } catch (error) {
-      setAnalyticsError(getFriendlyAnalyticsErrorMessage(error));
+      if (requestId === analyticsRequestIdRef.current) {
+        setAnalyticsError(getFriendlyAnalyticsErrorMessage(error));
+      }
     } finally {
-      setAnalyticsLoading(false);
+      if (requestId === analyticsRequestIdRef.current) {
+        setAnalyticsLoading(false);
+      }
     }
-  }, [analyticsProject, loadAnalyticsForProject, user?.id]);
+  }, [analyticsProject, loadAnalyticsForProject, loadAnalyticsProjectDetails, user?.id]);
 
   const handleCloseClassroomManager = useCallback(() => {
     setClassroomManagerProject(null);
@@ -945,7 +1046,7 @@ function App() {
   }, []);
 
   const handleManageProjectClassrooms = useCallback(
-    async (cloudProject: CloudProject) => {
+    async (cloudProject: SavedProjectSummary) => {
       if (!user?.id) {
         setImportError('Log in to manage classroom links.');
         setAuthModalMode('signIn');
@@ -1056,8 +1157,18 @@ function App() {
   );
 
   const upsertCloudProjectInState = useCallback((nextProject: CloudProject) => {
+    const summary: SavedProjectSummary = {
+      id: nextProject.id,
+      user_id: nextProject.user_id,
+      title: nextProject.title,
+      description: nextProject.description,
+      status: nextProject.status,
+      created_at: nextProject.created_at,
+      updated_at: nextProject.updated_at
+    };
+    cloudProjectsRequestIdRef.current += 1;
     setCloudProjects((currentProjects) => {
-      const mergedProjects = [nextProject, ...currentProjects.filter((entry) => entry.id !== nextProject.id)];
+      const mergedProjects = [summary, ...currentProjects.filter((entry) => entry.id !== summary.id)];
       mergedProjects.sort((left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime());
       return mergedProjects;
     });
@@ -2531,6 +2642,8 @@ function App() {
   const resetAppForLoggedOutStart = useCallback(() => {
     const blankProject = createDefaultProject();
 
+    cloudProjectsRequestIdRef.current += 1;
+    analyticsRequestIdRef.current += 1;
     skipNextLocalDraftSaveRef.current = true;
 
     setProject(blankProject);
@@ -2554,6 +2667,8 @@ function App() {
     setAnalyticsEvents([]);
     setAnalyticsLoading(false);
     setAnalyticsError(null);
+    setAnalyticsDetailsLoading(false);
+    setAnalyticsDetailsError(null);
     setClassroomManagerProject(null);
     setProjectClassrooms([]);
     setProjectClassroomsLoading(false);
@@ -2651,6 +2766,8 @@ function App() {
       setAnalyticsEvents([]);
       setAnalyticsLoading(false);
       setAnalyticsError(null);
+      setAnalyticsDetailsLoading(false);
+      setAnalyticsDetailsError(null);
 
       if (!viewingPublishedProjectId && !activeClassroom) {
         setActiveAnalyticsProjectId(null);
@@ -2730,6 +2847,7 @@ function App() {
         return;
       }
 
+      const requestId = ++cloudProjectsRequestIdRef.current;
       setCloudProjectsError(null);
       setCloudProjectsStatus('loading');
 
@@ -2738,7 +2856,9 @@ function App() {
           userId: user.id,
           projectId
         });
-        upsertCloudProjectInState(cloudProject);
+        if (requestId !== cloudProjectsRequestIdRef.current) {
+          return;
+        }
         applyLoadedProject(cloudProject.project_data, {
           cloudProjectId: cloudProject.id,
           activeCloudProjectOwnerId: cloudProject.user_id,
@@ -2747,10 +2867,14 @@ function App() {
           analyticsProjectSource: 'owned',
           notice: `Loaded "${cloudProject.title || 'Untitled Project'}" from your account.`
         });
+        upsertCloudProjectInState(cloudProject);
         setCloudProjectsStatus('ready');
         setIsMyProjectsModalOpen(false);
         setIsExploreOpen(false);
       } catch (error) {
+        if (requestId !== cloudProjectsRequestIdRef.current) {
+          return;
+        }
         setCloudProjectsStatus('error');
         setCloudProjectsError(getFriendlyCloudProjectErrorMessage(error));
       }
@@ -4477,8 +4601,8 @@ function App() {
         <ProjectAnalyticsDashboard
           project={analyticsProject}
           events={analyticsEvents}
-          loading={analyticsLoading}
-          error={analyticsError}
+          loading={analyticsLoading || analyticsDetailsLoading}
+          error={analyticsError ?? analyticsDetailsError}
           onClose={handleCloseAnalyticsDashboard}
           onRefresh={() => {
             void handleRefreshProjectAnalytics();

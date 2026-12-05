@@ -4,7 +4,7 @@ import type {
   ProjectAnalyticsEvent,
   ProjectAnalyticsHeatmapPoint
 } from '../types/analytics';
-import type { CloudProject } from '../types/cloudProject';
+import type { CloudProjectAnalytics } from '../types/cloudProject';
 import { aggregateProjectAnalytics } from '../utils/analyticsAggregation';
 import { CloseIcon, ExportCsvIcon, RefreshIcon } from './icons';
 
@@ -12,7 +12,7 @@ const ALL_CLASSROOM_FILTER_KEY = '__all__';
 const GENERAL_CLASSROOM_FILTER_KEY = '__general__';
 
 type ProjectAnalyticsDashboardProps = {
-  project: CloudProject;
+  project: CloudProjectAnalytics;
   events: ProjectAnalyticsEvent[];
   loading?: boolean;
   error?: string | null;
@@ -108,7 +108,7 @@ function escapeCsvValue(value: string | number | boolean | null | undefined) {
   return normalized;
 }
 
-function downloadAnalyticsCsv(project: CloudProject, events: ProjectAnalyticsEvent[]) {
+function downloadAnalyticsCsv(project: CloudProjectAnalytics, events: ProjectAnalyticsEvent[]) {
   const headers = [
     'event_type',
     'session_id',
@@ -219,10 +219,12 @@ function ProjectAnalyticsDashboard({
     [allSummary.classroomSummaries]
   );
   const activeScene = useMemo(
-    () =>
-      project.project_data.scenes.find((scene) => scene.id === project.project_data.activeSceneId) ??
-      project.project_data.scenes[0] ??
-      null,
+    () => {
+      const projectData = project.project_data;
+      return projectData?.scenes.find((scene) => scene.id === projectData.activeSceneId) ??
+        projectData?.scenes[0] ??
+        null;
+    },
     [project.project_data]
   );
   const heatmapPoints = useMemo(() => {
