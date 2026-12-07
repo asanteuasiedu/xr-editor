@@ -133,6 +133,24 @@ export function UploadIcon(props: IconProps) {
   );
 }
 
+export function PaintbrushIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="m14 5 5-2 2 2-5 5-4 4-3-3 5-6Z" />
+      <path d="M9 12c-2.5 0-3 2-3 3.5 0 1.2-.5 2-2 2.5 4 1.5 7 .4 7-3" />
+    </BaseIcon>
+  );
+}
+
+export function UndoIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="m9 7-5 5 5 5" />
+      <path d="M4 12h10a5 5 0 0 1 5 5" />
+    </BaseIcon>
+  );
+}
+
 export function CloudSaveIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

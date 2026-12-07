@@ -297,11 +297,18 @@ order by ordinal_position;
 - The schema is intended to make future AI generation safer and more explicit: agents can draft projects, align scenes and zones to objectives, assign difficulty, choose interactions, and plan feedback without guessing from free text alone.
 
 ## AI-Assisted 360 Scene Generation
-- **Active Scene Details** includes a **Generate 360 Scene** prompt bar for creating a new panoramic learning environment from text.
+- **Active Scene Details** provides Regenerate, Improve, and Back controls. Improve opens a local selection workspace; targeted AI editing remains disconnected until a later phase.
+- In Improve, use Navigate to rotate or zoom the 360 view, then Brush, Rectangle, or Lasso to mark a region. Panorama Map shows the same selection on the unwrapped image. Review requires both a selection and a change prompt and can download a full-resolution PNG mask; opaque white pixels are selected and transparent pixels are preserved. Nothing is sent to an editing API or applied to the scene in this phase.
 - The frontend sends prompts to `POST /api/generate-360-scene`; the OpenAI API key stays server-side in `OPENAI_API_KEY`.
 - Before image generation, the backend now plans a panorama-specific production brief from the user prompt to better target immersive 360 output.
 - Image generation now defaults to `gpt-image-2` and targets a true `2:1` equirectangular panorama request size when that model path supports it.
-- The API route returns an image Data URL, and the editor replaces the current active scene image with that generated panorama.
+- Initial generation stores the original prompt, latest prompt, image reference, actual generation model, timestamp, and initial revision on the scene. Older scenes remain compatible and gain a baseline revision when first regenerated.
+- Regenerate starts with the original prompt, allows edits, and previews a new panorama before Accept or Discard. Accept preserves Insight Zones and warns that their positions may need review. Back restores the parent revision without generating a new image; generating after Back creates a branch rather than deleting history.
+- Accepted revision images are stored as immutable, private Supabase Storage objects. Project JSON retains only the existing active panorama data URL plus revision references, rather than embedding every panorama. A prior image is preloaded for the owner before Back becomes available.
+- To enable revision acceptance, run `supabase/migrations/create_scene_revision_storage.sql` in the Supabase SQL Editor. It creates the private `scene-revisions` bucket with owner-only insert/read policies. If an existing bucket with that name is public, make it private before applying the migration. No service-role key is required in the browser.
+- If Storage is unavailable, the preview stays open and the active scene is unchanged. Previously saved projects and initial guest generation still work without the bucket. Revision objects are not automatically deleted when a project is deleted.
+- Published and classroom experiences continue using the active panorama as before; private revision images are only available to their owner. Saving another creator's experience as a copy starts a separate revision history from the copy's active image. Exported project JSON references private revision media and requires the owning account to restore earlier versions.
+- The existing local draft still stores the active panorama in browser localStorage, which has size limits; very large images may exceed that browser quota.
 - Generated scenes are requested as seamless equirectangular 360 panoramas with exact `2:1` intent, high detail, no people, and no text, logos, or watermarks baked into the image.
 - Generated scenes now also pass through backend panorama normalization, seam scoring, and cautious seam-blending repair when needed before they are returned to the editor.
 - Final generated panoramas are normalized to an exact `2:1` output before the editor loads them, and `OPENAI_IMAGE_MODEL` / `OPENAI_IMAGE_SIZE` can override the backend defaults when needed.

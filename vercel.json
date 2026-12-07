@@ -1,4 +1,10 @@
 {
+  "functions": {
+    "api/improve-360-scene.ts": {
+      "maxDuration": 120,
+      "includeFiles": "public/scene-library/**"
+    }
+  },
   "rewrites": [
     {
       "source": "/classroom/:shareSlug",

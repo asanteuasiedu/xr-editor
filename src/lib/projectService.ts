@@ -1,4 +1,5 @@
 import { authConfigurationError, supabase } from './supabaseClient';
+import { storeSceneRevisionImage } from './sceneRevisionStorage';
 import type { Project } from '../types/project';
 import type {
   CloudProject,
@@ -17,6 +18,7 @@ type SaveProjectToCloudParams = {
   project: Project;
   existingProjectId?: string | null;
   newProjectId?: string;
+  expectedUpdatedAt?: string;
   status?: 'draft' | 'published';
 };
 
@@ -209,14 +211,30 @@ function mapCreatorProfileRow(row: PublicCreatorProfileRow): CloudProjectCreator
   };
 }
 
+async function externalizeInlineRevisionImages(project: Project, userId: string): Promise<Project> {
+  const scenes = await Promise.all(project.scenes.map(async (scene) => {
+    if (!scene.imageRevisions?.some((revision) => revision.imageUrl.startsWith('data:image/'))) return scene;
+    const imageRevisions = await Promise.all(scene.imageRevisions.map(async (revision) => ({
+      ...revision,
+      imageUrl: revision.imageUrl.startsWith('data:image/')
+        ? await storeSceneRevisionImage(revision.imageUrl, userId, revision.id)
+        : revision.imageUrl
+    })));
+    return { ...scene, imageRevisions };
+  }));
+  return { ...project, scenes };
+}
+
 export async function saveProjectToCloud({
   userId,
   project,
   existingProjectId,
   newProjectId,
+  expectedUpdatedAt,
   status
 }: SaveProjectToCloudParams): Promise<CloudProject> {
   const client = requireSupabaseClient();
+  const storedProject = await externalizeInlineRevisionImages(project, userId);
   const payload: {
     user_id: string;
     title: string;
@@ -228,8 +246,8 @@ export async function saveProjectToCloud({
     user_id: userId,
     title: getProjectTitle(project),
     description: getProjectDescription(project),
-    project_data: project,
-    thumbnail_url: getProjectThumbnail(project)
+    project_data: storedProject,
+    thumbnail_url: getProjectThumbnail(storedProject)
   };
 
   if (status) {
@@ -237,13 +255,13 @@ export async function saveProjectToCloud({
   }
 
   if (existingProjectId) {
-    const { data, error, status: responseStatus } = await client
+    let update = client
       .from('projects')
       .update(payload)
       .eq('id', existingProjectId)
-      .eq('user_id', userId)
-      .select('*')
-      .single();
+      .eq('user_id', userId);
+    if (expectedUpdatedAt) update = update.eq('updated_at', expectedUpdatedAt);
+    const { data, error, status: responseStatus } = await update.select('*').single();
 
     if (error) {
       logProjectRequestError('update', error, responseStatus, project);

@@ -12,6 +12,7 @@ import UserProfilePanel from './components/UserProfilePanel';
 import ClassroomManagerPanel from './components/ClassroomManagerPanel';
 import CreationOnboarding from './components/CreationOnboarding';
 import Sidebar, { type EditSection } from './components/Sidebar';
+import type { GeneratedRevisionPreview } from './components/SceneRevisionControls';
 import HotspotEditor from './components/HotspotEditor';
 import PanoramaViewer from './components/PanoramaViewer';
 import { EditIcon, PresentIcon } from './components/icons';
@@ -34,11 +35,14 @@ import {
   updateCloudProjectStatus
 } from './lib/projectService';
 import { isSupabaseConfigured } from './lib/supabaseClient';
+import { isOwnedSceneRevision, isStoredSceneRevision, loadSceneRevisionImage, storeSceneRevisionImage } from './lib/sceneRevisionStorage';
+import { improveMaskToDataUrl, requestSceneImprovement, type ImprovePreview } from './lib/sceneImproveService';
 import type { ProjectAnalyticsEvent } from './types/analytics';
 import type { ProjectClassroom } from './types/classroom';
 import type { CloudProject, CloudProjectAnalytics, CloudProjectWithProfile, SavedProjectSummary } from './types/cloudProject';
 import type { ExternalFeaturedExperience } from './types/externalExperience';
-import type { Hotspot, HotspotPolygonPoint, Project } from './types/project';
+import type { SceneImprovementSelection } from './types/sceneImprovement';
+import type { Hotspot, HotspotPolygonPoint, Project, Scene, SceneImageRevision } from './types/project';
 import {
   DEFAULT_REFLECTION_TITLE,
   DEFAULT_REFLECTION_PLACEHOLDER,
@@ -61,6 +65,7 @@ import { featuredExternalExperiences } from './data/featuredExternalExperiences'
 import { SCENE_LIBRARY_ITEMS, STARTER_SCENE_PANORAMA_URL } from './utils/sceneLibrary';
 import { createProjectFromTemplate } from './utils/templates';
 import { validateProjectData } from './utils/validation';
+import { ACTIVE_PANORAMA_REFERENCE, createInitialImageRevision, getPreviousImageRevision, initializeGeneratedScene } from './utils/sceneRevisions';
 
 const DEFAULT_PANORAMA_URL = STARTER_SCENE_PANORAMA_URL;
 
@@ -84,6 +89,7 @@ type RevealOrigin = {
 type Generate360SceneApiResponse = {
   imageDataUrl?: string;
   revisedPrompt?: string;
+  imageModel?: string;
   error?: string;
   message?: string;
 };
@@ -94,6 +100,7 @@ type Generate360SceneRequestOptions = {
 type Generate360SceneResult = {
   imageDataUrl: string;
   revisedPrompt?: string;
+  model?: string;
 };
 type CloudSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 type CloudProjectsStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -131,6 +138,17 @@ function createDefaultProject(): Project {
 
 function getActiveSceneFromProject(project: Project) {
   return project.scenes.find((scene) => scene.id === project.activeSceneId) ?? project.scenes[0] ?? null;
+}
+
+function prepareCommunityProjectCopy(project: Project): Project {
+  return {
+    ...project,
+    scenes: project.scenes.map((scene) => ({
+      ...scene,
+      currentRevisionId: undefined,
+      imageRevisions: undefined
+    }))
+  };
 }
 
 function projectHasValidActiveScene(project: Project) {
@@ -465,6 +483,7 @@ function buildFreshProjectFromPanorama(params: {
   panoramaUrl: string;
   projectName: string;
   generationPrompt?: string;
+  model?: string;
 }): Project {
   const baseProject = createProjectFromTemplate('blankTour');
   const activeSceneId = baseProject.activeSceneId;
@@ -478,14 +497,12 @@ function buildFreshProjectFromPanorama(params: {
     projectObjective: trimmedGenerationPrompt || baseProject.projectObjective,
     scenes: baseProject.scenes.map((scene) =>
       scene.id === activeSceneId
-        ? {
+        ? trimmedGenerationPrompt ? initializeGeneratedScene({
             ...scene,
             name: 'Scene 1',
-            panoramaUrl: params.panoramaUrl,
-            hotspots: [],
-            aiGenerated: trimmedGenerationPrompt ? true : undefined,
-            generationPrompt: trimmedGenerationPrompt || undefined,
-            generationAttemptCount: trimmedGenerationPrompt ? 1 : undefined
+            hotspots: []
+          }, params.panoramaUrl, trimmedGenerationPrompt, params.model) : {
+            ...scene, name: 'Scene 1', panoramaUrl: params.panoramaUrl, hotspots: []
           }
         : scene
     )
@@ -564,7 +581,8 @@ async function requestGenerated360Scene(
 
   return {
     imageDataUrl: data.imageDataUrl,
-    revisedPrompt: data.revisedPrompt
+    revisedPrompt: data.revisedPrompt,
+    model: data.imageModel
   };
 }
 
@@ -628,6 +646,11 @@ function App() {
   const [activeAnalyticsProjectOwnerId, setActiveAnalyticsProjectOwnerId] = useState<string | null>(null);
   const [activeAnalyticsProjectSource, setActiveAnalyticsProjectSource] = useState<AnalyticsProjectSource>(null);
   const [pendingEditorOperations, setPendingEditorOperations] = useState(0);
+  const [previousRevisionImage, setPreviousRevisionImage] = useState<{
+    userId: string; revisionId: string; reference: string; imageUrl: string;
+  } | null>(null);
+  const [previousRevisionError, setPreviousRevisionError] = useState<string | null>(null);
+  const [previousRevisionRetry, setPreviousRevisionRetry] = useState(0);
   const [cloudProjects, setCloudProjects] = useState<SavedProjectSummary[]>([]);
   const [cloudProjectsStatus, setCloudProjectsStatus] = useState<CloudProjectsStatus>('idle');
   const [cloudProjectsError, setCloudProjectsError] = useState<string | null>(null);
@@ -682,6 +705,7 @@ function App() {
   const arStreamRef = useRef<MediaStream | null>(null);
   const hasMountedRef = useRef(false);
   const pendingEditorOperationsRef = useRef(0);
+  const revisionImageCacheRef = useRef(new Map<string, string>());
   const projectGenerationRef = useRef(0);
   const activeCloudLinkRef = useRef<CloudProjectLink | null>(null);
   const pendingCloudLinkRef = useRef<CloudProjectLink | null>(null);
@@ -1305,6 +1329,43 @@ function App() {
     Boolean(currentUserId) &&
     !isViewingClassroomProject &&
     (!isViewingPublishedProject || viewingPublishedProjectOwnerId === currentUserId || isOwnedCloudProject);
+  const previousRevision = getPreviousImageRevision(activeScene);
+  const previousRevisionReady = Boolean(
+    previousRevision && previousRevisionImage &&
+    previousRevisionImage.userId === currentUserId &&
+    previousRevisionImage.revisionId === previousRevision.id &&
+    previousRevisionImage.reference === previousRevision.imageUrl
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setPreviousRevisionImage(null);
+    setPreviousRevisionError(null);
+    if (!currentUserId || !canEditCurrentProject || !previousRevision) return;
+
+    const { id, imageUrl } = previousRevision;
+    if (imageUrl === ACTIVE_PANORAMA_REFERENCE) {
+      setPreviousRevisionError('The previous image reference is unavailable.');
+      return;
+    }
+    if (isStoredSceneRevision(imageUrl) && !isOwnedSceneRevision(imageUrl, currentUserId)) {
+      setPreviousRevisionError('This revision belongs to another account and cannot be opened.');
+      return;
+    }
+    const cacheKey = `${currentUserId}:${imageUrl}`;
+    const cached = revisionImageCacheRef.current.get(cacheKey);
+    const load = cached ? Promise.resolve(cached) : loadSceneRevisionImage(imageUrl);
+    void load.then((resolved) => {
+      if (cancelled) return;
+      if (isStoredSceneRevision(imageUrl)) revisionImageCacheRef.current.set(cacheKey, resolved);
+      setPreviousRevisionImage({ userId: currentUserId, revisionId: id, reference: imageUrl, imageUrl: resolved });
+    }).catch((error: unknown) => {
+      if (!cancelled) setPreviousRevisionError(error instanceof Error ? error.message : 'Could not load the previous image.');
+    });
+    return () => { cancelled = true; };
+  }, [canEditCurrentProject, currentUserId, previousRevision?.id, previousRevision?.imageUrl, previousRevisionRetry]);
+
+  useEffect(() => () => revisionImageCacheRef.current.clear(), [currentUserId]);
   const isCreationOnboardingActive = appMode === 'edit' && showCreationOnboarding;
   const publicProjectHelperMessage = !isViewingPublishedProject
     ? null
@@ -1912,7 +1973,10 @@ function App() {
               panoramaUrl,
               aiGenerated: undefined,
               generationPrompt: undefined,
-              generationAttemptCount: undefined
+              generationAttemptCount: undefined,
+              originalGenerationPrompt: undefined,
+              currentRevisionId: undefined,
+              imageRevisions: undefined
             }
           : scene
       )
@@ -2855,7 +2919,10 @@ function App() {
     }
   }, [activeClassroom, appMode, project, resetAppForLoggedOutStart, user?.id, viewingPublishedProjectId]);
 
-  const saveCurrentProject = useCallback(async (saveCopy = false): Promise<boolean> => {
+  const saveCurrentProject = useCallback(async (
+    saveCopy = false,
+    staged?: { base: Project; project: Project; expectedUpdatedAt: string }
+  ): Promise<boolean> => {
     if (cloudSaveInFlightRef.current) {
       return false;
     }
@@ -2882,7 +2949,13 @@ function App() {
       return false;
     }
 
-    const snapshot = projectRef.current;
+    const baseSnapshot = projectRef.current;
+    if (staged && (saveCopy || staged.base !== baseSnapshot)) {
+      setCloudSaveError('The project changed. Select the area again before saving.');
+      setCloudSaveStatus('error');
+      return false;
+    }
+    const snapshot = staged?.project ?? baseSnapshot;
     const validation = validateProjectData(snapshot);
     if (!validation.ok) {
       const message = `Unable to save. Your changes are still available in this editor. ${validation.error}`;
@@ -2902,11 +2975,17 @@ function App() {
         ? cloudProjectId
         : undefined;
 
+    if (staged && !existingProjectId) {
+      setCloudSaveError('Save this project to your account before accepting an edit.');
+      setCloudSaveStatus('error');
+      return false;
+    }
+
     cloudSaveInFlightRef.current = true;
     setCloudSaveStatus('saving');
     setCloudSaveError(null);
     setImportError(null);
-    if (!saveCopy) saveLocalDraft(snapshot);
+    if (!saveCopy) saveLocalDraft(baseSnapshot);
 
     let completedInCurrentProject = false;
     try {
@@ -2928,9 +3007,10 @@ function App() {
 
       const savedProject = await saveProjectToCloud({
         userId: ownerId,
-        project: snapshot,
+        project: saveCopy ? prepareCommunityProjectCopy(snapshot) : snapshot,
         existingProjectId,
-        newProjectId: pendingLink?.cloudProjectId
+        newProjectId: pendingLink?.cloudProjectId,
+        expectedUpdatedAt: staged?.expectedUpdatedAt
       });
 
       if (currentUserIdRef.current !== ownerId || projectGenerationRef.current !== generation) {
@@ -2938,7 +3018,7 @@ function App() {
       }
       completedInCurrentProject = true;
 
-      const hasNewerChanges = projectRef.current !== snapshot || pendingEditorOperationsRef.current > 0;
+      const hasNewerChanges = projectRef.current !== baseSnapshot || pendingEditorOperationsRef.current > 0;
       const confirmedLink: CloudProjectLink = {
         userId: ownerId,
         localProjectId: snapshot.id,
@@ -2951,7 +3031,7 @@ function App() {
       upsertCloudProjectInState(savedProject);
 
       if (saveCopy) {
-        applyLoadedProject(projectRef.current, {
+        applyLoadedProject(savedProject.project_data, {
           cloudProjectId: savedProject.id,
           activeCloudProjectOwnerId: savedProject.user_id,
           analyticsProjectId: savedProject.id,
@@ -2971,6 +3051,8 @@ function App() {
         setViewingPublishedProjectId(null);
         setViewingPublishedProjectOwnerId(null);
       }
+
+      if (staged && !hasNewerChanges) setProject(savedProject.project_data);
 
       saveLocalDraft(projectRef.current);
       if (hasNewerChanges) {
@@ -3006,6 +3088,7 @@ function App() {
     canEditCurrentProject,
     cloudProjectId,
     isViewingOtherUsersPublishedProject,
+    setProject,
     showTemporaryNotice,
     upsertCloudProjectInState,
     user?.id
@@ -3381,7 +3464,8 @@ function App() {
         const nextProject = buildFreshProjectFromPanorama({
           panoramaUrl: result.imageDataUrl,
           projectName: deriveProjectNameFromPrompt(trimmedPrompt),
-          generationPrompt: trimmedPrompt
+          generationPrompt: trimmedPrompt,
+          model: result.model
         });
         const savedProject = await saveProjectToCloud({
           userId: user.id,
@@ -3527,17 +3611,13 @@ function App() {
     handleUpdateActiveSceneMedia(result.dataUrl);
   };
 
-  const handleGenerateSceneFromPrompt = async (
-    prompt: string,
-    options?: Generate360SceneRequestOptions
-  ) => {
+  const handleGenerateSceneFromPrompt = async (prompt: string) => {
     const targetSceneId = project.activeSceneId;
     console.info('[generate-360-scene] applying generated scene to active scene', {
-      targetSceneId,
-      mode: options?.mode ?? 'default'
+      targetSceneId
     });
     const trimmedPrompt = prompt.trim();
-    const result = await requestGenerated360Scene(trimmedPrompt, options);
+    const result = await requestGenerated360Scene(trimmedPrompt);
 
     setImportError(null);
     setImagePreviewBroken(false);
@@ -3560,40 +3640,159 @@ function App() {
         activeSceneId: targetSceneId,
         scenes: currentProject.scenes.map((scene) =>
           scene.id === targetSceneId
-            ? {
-                ...scene,
-                mediaType: 'image',
-                panoramaUrl: result.imageDataUrl,
-                aiGenerated: true,
-                generationPrompt: trimmedPrompt,
-                generationAttemptCount:
-                  options?.mode === 'improve'
-                    ? Math.max(1, targetScene.generationAttemptCount ?? 1) + 1
-                    : 1
-              }
+            ? initializeGeneratedScene(scene, result.imageDataUrl, trimmedPrompt, result.model)
             : scene
         )
       };
     });
     setActiveEditSection('sceneDetails');
     setIsContextPanelOpen(true);
-    showTemporaryNotice(options?.mode === 'improve' ? 'Panorama regenerated' : '360 scene generated');
+    showTemporaryNotice('360 scene generated');
 
     return {
       revisedPrompt: result.revisedPrompt
     };
   };
 
-  const handleImproveActiveScenePanorama = async () => {
-    const storedPrompt = activeScene.generationPrompt?.trim();
-    if (!storedPrompt) {
-      throw new Error('This scene does not have a saved generation prompt yet.');
+  const handleRequestSceneImprovement = async (
+    sourceScene: Scene, selection: SceneImprovementSelection, signal: AbortSignal
+  ): Promise<ImprovePreview> => {
+    const ownerId = user?.id;
+    const generation = projectGenerationRef.current;
+    const stillCurrent = () => {
+      const scene = projectRef.current.scenes.find((item) => item.id === sourceScene.id);
+      return currentUserIdRef.current === ownerId && projectGenerationRef.current === generation &&
+        projectRef.current.activeSceneId === sourceScene.id && scene?.panoramaUrl === sourceScene.panoramaUrl &&
+        scene.currentRevisionId === sourceScene.currentRevisionId;
+    };
+    if (!ownerId || !canEditCurrentProject || !stillCurrent()) throw new Error('Only the owner can improve the current scene.');
+    if (!await saveCurrentProject()) throw new Error('Save the project to your account before improving this scene.');
+    if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+    const link = activeCloudLinkRef.current;
+    if (!stillCurrent() || !link?.confirmed || link.userId !== ownerId) {
+      throw new Error('The scene changed. Select the area again.');
+    }
+    const result = await requestSceneImprovement({
+      projectId: link.cloudProjectId, sceneId: sourceScene.id, revisionId: sourceScene.currentRevisionId ?? null,
+      userId: ownerId, imageUrl: sourceScene.panoramaUrl, mask: selection.mask, prompt: selection.prompt, signal
+    });
+    if (!stillCurrent()) throw new Error('The scene changed. Select the area again.');
+    return result;
+  };
+
+  const handleAcceptSceneRevision = async (
+    sourceScene: Scene, prompt: string, preview: GeneratedRevisionPreview,
+    improvement?: { selection: SceneImprovementSelection; expectedUpdatedAt: string }
+  ) => {
+    const ownerId = user?.id;
+    const generation = projectGenerationRef.current;
+    if (!ownerId || !canEditCurrentProject || cloudSaveInFlightRef.current) {
+      throw new Error('You must be signed in and editing your own project.');
+    }
+    const isStillCurrent = () => {
+      const current = projectRef.current.scenes.find((scene) => scene.id === sourceScene.id);
+      return currentUserIdRef.current === ownerId && projectGenerationRef.current === generation &&
+        projectRef.current.activeSceneId === sourceScene.id && current?.panoramaUrl === sourceScene.panoramaUrl &&
+        current.currentRevisionId === sourceScene.currentRevisionId;
+    };
+    if (!isStillCurrent()) throw new Error('The scene changed. Generate a new preview before accepting.');
+
+    const existingRevisions = sourceScene.imageRevisions ?? [];
+    const currentRevision = existingRevisions.find((revision) => revision.id === sourceScene.currentRevisionId);
+    const parent = sourceScene.panoramaUrl.trim() ? currentRevision ?? createInitialImageRevision(sourceScene) : null;
+    let parentReference = parent?.imageUrl;
+    if (parent && parentReference) {
+      parentReference = await storeSceneRevisionImage(
+        parentReference === ACTIVE_PANORAMA_REFERENCE ? sourceScene.panoramaUrl : parentReference,
+        ownerId,
+        parent.id
+      );
+      if (!isStillCurrent()) throw new Error('The scene changed. Generate a new preview before accepting.');
+    }
+    const revision: SceneImageRevision = {
+      id: createCloudProjectId(),
+      parentRevisionId: parent?.id ?? null,
+      imageUrl: '',
+      operation: improvement ? 'improve' : parent ? 'regenerate' : 'initial',
+      prompt,
+      model: preview.model,
+      createdAt: new Date().toISOString(),
+      aiGenerated: true
+    };
+    revision.imageUrl = await storeSceneRevisionImage(preview.imageDataUrl, ownerId, revision.id);
+    if (!isStillCurrent()) throw new Error('The scene changed. Generate a new preview before accepting.');
+    if (improvement) {
+      const maskUrl = await storeSceneRevisionImage(await improveMaskToDataUrl(improvement.selection.mask), ownerId, `${revision.id}-mask`);
+      if (!isStillCurrent()) throw new Error('The scene changed. Select the area again.');
+      revision.selection = {
+        type: 'mask', maskUrl, width: improvement.selection.width, height: improvement.selection.height,
+        areaPercentage: improvement.selection.areaPercentage
+      };
     }
 
-    await handleGenerateSceneFromPrompt(storedPrompt, {
-      mode: 'improve',
-      previousIssue: 'visible seam or weak panorama continuity'
-    });
+    if (parent && parentReference && isStoredSceneRevision(parentReference)) {
+      revisionImageCacheRef.current.set(`${ownerId}:${parentReference}`, sourceScene.panoramaUrl);
+    }
+    revisionImageCacheRef.current.set(`${ownerId}:${revision.imageUrl}`, preview.imageDataUrl);
+    while (revisionImageCacheRef.current.size > 6) {
+      const oldest = revisionImageCacheRef.current.keys().next().value;
+      if (!oldest) break;
+      revisionImageCacheRef.current.delete(oldest);
+    }
+
+    const baseProject = projectRef.current;
+    const updatedProject: Project = {
+      ...baseProject,
+      scenes: baseProject.scenes.map((scene) => {
+        if (scene.id !== sourceScene.id) return scene;
+        let revisions = scene.imageRevisions ?? [];
+        if (parent && parentReference) {
+          const updatedParent = { ...parent, imageUrl: parentReference };
+          revisions = revisions.some((item) => item.id === parent.id)
+            ? revisions.map((item) => item.id === parent.id ? updatedParent : item)
+            : [...revisions, updatedParent];
+        }
+        return {
+          ...scene,
+          panoramaUrl: preview.imageDataUrl,
+          aiGenerated: true,
+          generationPrompt: prompt,
+          originalGenerationPrompt: scene.originalGenerationPrompt?.trim() || scene.generationPrompt?.trim() || prompt,
+          generationAttemptCount: (scene.generationAttemptCount ?? 0) + 1,
+          currentRevisionId: revision.id,
+          imageRevisions: [...revisions, revision]
+        };
+      })
+    };
+    if (improvement) {
+      if (!await saveCurrentProject(false, { base: baseProject, project: updatedProject, expectedUpdatedAt: improvement.expectedUpdatedAt })) {
+        throw new Error('Could not save the revision. The project may have changed; reload it before retrying.');
+      }
+    } else {
+      setProject(updatedProject);
+    }
+    showTemporaryNotice('Revision accepted. Review Insight Zone locations.');
+  };
+
+  const handleBackSceneRevision = () => {
+    if (!canEditCurrentProject || !previousRevision || !previousRevisionReady || !previousRevisionImage) return;
+    const sceneId = activeScene.id;
+    const currentRevisionId = activeScene.currentRevisionId;
+    setProject((currentProject) => ({
+      ...currentProject,
+      scenes: currentProject.scenes.map((scene) =>
+        scene.id === sceneId && scene.currentRevisionId === currentRevisionId
+          ? {
+              ...scene,
+              panoramaUrl: previousRevisionImage.imageUrl,
+              currentRevisionId: previousRevision.id,
+              generationPrompt: previousRevision.prompt,
+              aiGenerated: previousRevision.aiGenerated ?? true
+            }
+          : scene
+      )
+    }));
+    showTemporaryNotice('Previous image restored. Review Insight Zone locations.');
   };
 
   const handleCreateSceneFromImageFile = async (file: File) => {
@@ -3662,7 +3861,10 @@ function App() {
               panoramaUrl: result.dataUrl,
               aiGenerated: undefined,
               generationPrompt: undefined,
-              generationAttemptCount: undefined
+              generationAttemptCount: undefined,
+              originalGenerationPrompt: undefined,
+              currentRevisionId: undefined,
+              imageRevisions: undefined
             }
           : scene
       )
@@ -4051,8 +4253,17 @@ function App() {
               onSelectScene={handleSelectScene}
               onRenameActiveScene={handleRenameActiveScene}
               onUploadScenePanorama={(file) => trackEditorOperation(() => handleUploadSceneMedia(file))}
-              onGenerateSceneFromPrompt={(prompt) => trackEditorOperation(() => handleGenerateSceneFromPrompt(prompt))}
-              onImproveScenePanorama={() => trackEditorOperation(handleImproveActiveScenePanorama)}
+              hasPreviousRevision={Boolean(previousRevision)}
+              previousRevisionReady={previousRevisionReady}
+              previousRevisionError={previousRevisionError}
+              onRetryPreviousRevision={() => setPreviousRevisionRetry((current) => current + 1)}
+              onGenerateScenePreview={(prompt) => trackEditorOperation(() => requestGenerated360Scene(prompt))}
+              onAcceptSceneRevision={(scene, prompt, preview) =>
+                trackEditorOperation(() => handleAcceptSceneRevision(scene, prompt, preview))}
+              onBackSceneRevision={handleBackSceneRevision}
+              onRequestSceneImprovement={handleRequestSceneImprovement}
+              onAcceptSceneImprovement={(scene, selection, preview) =>
+                handleAcceptSceneRevision(scene, selection.prompt, preview, { selection, expectedUpdatedAt: preview.projectUpdatedAt })}
               onCreateSceneFromImageFile={(file) => trackEditorOperation(() => handleCreateSceneFromImageFile(file))}
               onDeleteScene={handleDeleteScene}
               onSaveProjectToCloud={handleSaveProjectToAccount}

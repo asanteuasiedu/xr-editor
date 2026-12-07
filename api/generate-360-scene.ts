@@ -1105,6 +1105,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
         return response.status(200).json({
           imageDataUrl: processedAttempt.imageDataUrl,
           revisedPrompt: processedAttempt.revisedPrompt ?? basePrompt,
+          imageModel: processedAttempt.imageModel,
           ...(debugMetadata ? { debug: debugMetadata } : {})
         });
       }
@@ -1158,6 +1159,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
     return response.status(200).json({
       imageDataUrl: bestAttempt.imageDataUrl,
       revisedPrompt: bestAttempt.revisedPrompt ?? basePrompt,
+      imageModel: bestAttempt.imageModel,
       ...(debugMetadata ? { debug: debugMetadata } : {})
     });
   } catch (error) {

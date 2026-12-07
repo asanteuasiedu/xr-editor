@@ -25,6 +25,9 @@ type PannellumConfig = {
   showZoomCtrl?: boolean;
   showFullscreenCtrl?: boolean;
   hotSpots?: PannellumHotspot[];
+  yaw?: number;
+  pitch?: number;
+  hfov?: number;
 };
 
 type PannellumViewer = {
@@ -34,6 +37,8 @@ type PannellumViewer = {
   mouseEventToCoords?: (event: MouseEvent) => [number, number];
   getYaw: () => number;
   getPitch: () => number;
+  getHfov: () => number;
+  setHfov: (hfov: number, animated?: number | boolean) => void;
   lookAt: (pitch: number, yaw: number, hfov?: number, animated?: number | boolean) => void;
   destroy: () => void;
 };

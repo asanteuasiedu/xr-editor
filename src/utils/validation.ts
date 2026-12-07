@@ -5,6 +5,7 @@ import type {
   HotspotType,
   Project,
   Scene,
+  SceneImageRevision,
   ZoneCompletionLogic,
   ZoneDifficulty,
   ZoneIntent,
@@ -477,6 +478,77 @@ function validateScene(value: unknown, sceneIndex: number): ValidationResult<Sce
     };
   }
 
+  if (!isOptionalString(value.originalGenerationPrompt) || !isOptionalString(value.currentRevisionId)) {
+    return { ok: false, error: `Scene ${sceneIndex + 1}: invalid generation revision metadata.` };
+  }
+
+  let imageRevisions: SceneImageRevision[] | undefined;
+  if (value.imageRevisions !== undefined) {
+    if (!Array.isArray(value.imageRevisions)) {
+      return { ok: false, error: `Scene ${sceneIndex + 1}: image revisions must be an array.` };
+    }
+    imageRevisions = [];
+    for (const revision of value.imageRevisions) {
+      if (
+        !isObject(revision) || !isNonEmptyString(revision.id) ||
+        !(revision.parentRevisionId === null || isNonEmptyString(revision.parentRevisionId)) ||
+        !isNonEmptyString(revision.imageUrl) ||
+        !isOneOf(revision.operation, ['initial', 'regenerate', 'improve'] as const) ||
+        typeof revision.prompt !== 'string' || !isOptionalString(revision.model) ||
+        !isNonEmptyString(revision.createdAt) ||
+        (revision.aiGenerated !== undefined && typeof revision.aiGenerated !== 'boolean')
+      ) {
+        return { ok: false, error: `Scene ${sceneIndex + 1}: invalid image revision.` };
+      }
+      let selection: SceneImageRevision['selection'];
+      if (revision.selection !== undefined) {
+        if (
+          !isObject(revision.selection) ||
+          !isOneOf(revision.selection.type, ['polygon', 'brush', 'rectangle', 'mask'] as const) ||
+          !isOptionalString(revision.selection.maskUrl) ||
+          (revision.selection.width !== undefined && (!Number.isInteger(revision.selection.width) || Number(revision.selection.width) <= 0)) ||
+          (revision.selection.height !== undefined && (!Number.isInteger(revision.selection.height) || Number(revision.selection.height) <= 0)) ||
+          (revision.selection.areaPercentage !== undefined && (!isNumber(revision.selection.areaPercentage) ||
+            revision.selection.areaPercentage < 0 || revision.selection.areaPercentage > 100)) ||
+          (revision.selection.points !== undefined && (!Array.isArray(revision.selection.points) ||
+            !revision.selection.points.every((point: unknown) =>
+              isObject(point) && isNumber(point.yaw) && isNumber(point.pitch))))
+        ) {
+          return { ok: false, error: `Scene ${sceneIndex + 1}: invalid revision selection.` };
+        }
+        selection = {
+          type: revision.selection.type,
+          points: revision.selection.points as HotspotPolygonPoint[] | undefined,
+          maskUrl: revision.selection.maskUrl as string | undefined,
+          width: revision.selection.width as number | undefined,
+          height: revision.selection.height as number | undefined,
+          areaPercentage: revision.selection.areaPercentage as number | undefined
+        };
+      }
+      imageRevisions.push({
+        id: revision.id,
+        parentRevisionId: revision.parentRevisionId as string | null,
+        imageUrl: revision.imageUrl,
+        operation: revision.operation,
+        prompt: revision.prompt,
+        model: revision.model as string | undefined,
+        createdAt: revision.createdAt,
+        aiGenerated: revision.aiGenerated as boolean | undefined,
+        selection
+      });
+    }
+    const revisionIds = new Set(imageRevisions.map((revision) => revision.id));
+    if (revisionIds.size !== imageRevisions.length || imageRevisions.some((revision) =>
+      revision.parentRevisionId === revision.id ||
+      (revision.parentRevisionId !== null && !revisionIds.has(revision.parentRevisionId)))) {
+      return { ok: false, error: `Scene ${sceneIndex + 1}: invalid revision history.` };
+    }
+  }
+  if (value.currentRevisionId !== undefined &&
+      !imageRevisions?.some((revision) => revision.id === value.currentRevisionId)) {
+    return { ok: false, error: `Scene ${sceneIndex + 1}: current image revision is missing.` };
+  }
+
   if (
     value.generationAttemptCount !== undefined &&
     (!Number.isInteger(value.generationAttemptCount) || Number(value.generationAttemptCount) < 1)
@@ -509,6 +581,9 @@ function validateScene(value: unknown, sceneIndex: number): ValidationResult<Sce
       panoramaUrl: value.panoramaUrl,
       aiGenerated: typeof value.aiGenerated === 'boolean' ? value.aiGenerated : undefined,
       generationPrompt: typeof value.generationPrompt === 'string' ? value.generationPrompt : undefined,
+      originalGenerationPrompt: typeof value.originalGenerationPrompt === 'string' ? value.originalGenerationPrompt : undefined,
+      currentRevisionId: typeof value.currentRevisionId === 'string' ? value.currentRevisionId : undefined,
+      imageRevisions,
       generationAttemptCount:
         typeof value.generationAttemptCount === 'number' ? value.generationAttemptCount : undefined,
       hotspots

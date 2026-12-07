@@ -62,6 +62,25 @@ export type Hotspot = HotspotLearningMetadata & {
   reflectionPlaceholder?: string;
 };
 
+export type SceneImageRevision = {
+  id: string;
+  parentRevisionId: string | null;
+  imageUrl: string;
+  operation: 'initial' | 'regenerate' | 'improve';
+  prompt: string;
+  model?: string;
+  createdAt: string;
+  aiGenerated?: boolean;
+  selection?: {
+    type: 'polygon' | 'brush' | 'rectangle' | 'mask';
+    points?: HotspotPolygonPoint[];
+    maskUrl?: string;
+    width?: number;
+    height?: number;
+    areaPercentage?: number;
+  };
+};
+
 export type Scene = {
   id: string;
   name: string;
@@ -70,6 +89,9 @@ export type Scene = {
   aiGenerated?: boolean;
   generationPrompt?: string;
   generationAttemptCount?: number;
+  originalGenerationPrompt?: string;
+  currentRevisionId?: string;
+  imageRevisions?: SceneImageRevision[];
   hotspots: Hotspot[];
 };
 

@@ -1,7 +1,10 @@
-import { useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent } from 'react';
+import { useRef } from 'react';
+import type { ChangeEvent } from 'react';
 import type { Hotspot, Project, Scene } from '../types/project';
 import { CloudSaveIcon, ProjectsIcon } from './icons';
+import SceneRevisionControls, { type GeneratedRevisionPreview } from './SceneRevisionControls';
+import type { SceneImprovementSelection } from '../types/sceneImprovement';
+import type { ImprovePreview } from '../lib/sceneImproveService';
 
 type ProjectStats = {
   totalScenes: number;
@@ -9,11 +12,6 @@ type ProjectStats = {
   totalLinkedHotspots: number;
   activeSceneName: string;
 };
-type GeneratedSceneStatus = 'idle' | 'loading' | 'success' | 'error';
-type GeneratedSceneResult = {
-  revisedPrompt?: string;
-};
-
 export type EditSection = 'project' | 'scenes' | 'sceneDetails' | 'hotspots';
 
 type ControlActionIconName = 'present' | 'export' | 'tour' | 'scene' | 'uploadPanorama' | 'captureScene';
@@ -57,8 +55,15 @@ type SidebarProps = {
   onSelectScene: (sceneId: string) => void;
   onRenameActiveScene: (name: string) => void;
   onUploadScenePanorama: (file: File) => void | Promise<void>;
-  onGenerateSceneFromPrompt: (prompt: string) => Promise<GeneratedSceneResult>;
-  onImproveScenePanorama: () => Promise<void>;
+  hasPreviousRevision: boolean;
+  previousRevisionReady: boolean;
+  previousRevisionError: string | null;
+  onRetryPreviousRevision: () => void;
+  onGenerateScenePreview: (prompt: string) => Promise<GeneratedRevisionPreview>;
+  onAcceptSceneRevision: (scene: Scene, prompt: string, preview: GeneratedRevisionPreview) => Promise<void>;
+  onBackSceneRevision: () => void;
+  onRequestSceneImprovement: (scene: Scene, selection: SceneImprovementSelection, signal: AbortSignal) => Promise<ImprovePreview>;
+  onAcceptSceneImprovement: (scene: Scene, selection: SceneImprovementSelection, preview: ImprovePreview) => Promise<void>;
   onCreateSceneFromImageFile: (file: File) => void | Promise<void>;
   onDeleteScene: (sceneId: string) => void;
   onSaveProjectToCloud: () => void | Promise<void>;
@@ -270,8 +275,15 @@ function Sidebar({
   onSelectScene,
   onRenameActiveScene,
   onUploadScenePanorama,
-  onGenerateSceneFromPrompt,
-  onImproveScenePanorama,
+  hasPreviousRevision,
+  previousRevisionReady,
+  previousRevisionError,
+  onRetryPreviousRevision,
+  onGenerateScenePreview,
+  onAcceptSceneRevision,
+  onBackSceneRevision,
+  onRequestSceneImprovement,
+  onAcceptSceneImprovement,
   onCreateSceneFromImageFile,
   onDeleteScene,
   onSaveProjectToCloud,
@@ -289,13 +301,6 @@ function Sidebar({
 }: SidebarProps) {
   const sceneUploadInputRef = useRef<HTMLInputElement | null>(null);
   const sceneCaptureCreateInputRef = useRef<HTMLInputElement | null>(null);
-  const [generateScenePrompt, setGenerateScenePrompt] = useState('');
-  const [generateSceneStatus, setGenerateSceneStatus] = useState<GeneratedSceneStatus>('idle');
-  const [generateSceneMessage, setGenerateSceneMessage] = useState<string | null>(null);
-  const [generateSceneAction, setGenerateSceneAction] = useState<'generate' | 'improve'>('generate');
-  const isGeneratingScene = generateSceneStatus === 'loading';
-  const canGenerateScene = generateScenePrompt.trim().length > 0 && !isGeneratingScene;
-  const hasStoredGenerationPrompt = Boolean(activeScene.generationPrompt?.trim());
   const isPolygonDrawingMode = placementModeType === 'drawingPolygon';
   const isSavingProjectToCloud = cloudSaveStatus === 'saving';
   const cloudSaveButtonLabel = isSavingProjectToCloud
@@ -342,69 +347,6 @@ function Sidebar({
 
   const onSceneNameChange = (event: ChangeEvent<HTMLInputElement>) => {
     onRenameActiveScene(event.target.value);
-  };
-
-  const onGenerateScenePromptChange = (event: ChangeEvent<HTMLInputElement>) => {
-    setGenerateScenePrompt(event.target.value);
-
-    if (generateSceneStatus !== 'loading') {
-      setGenerateSceneStatus('idle');
-      setGenerateSceneMessage(null);
-    }
-  };
-
-  const onGenerateSceneSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-
-    const trimmedPrompt = generateScenePrompt.trim();
-    if (!trimmedPrompt || isGeneratingScene) {
-      return;
-    }
-
-    setGenerateScenePrompt(trimmedPrompt);
-    setGenerateSceneAction('generate');
-    setGenerateSceneStatus('loading');
-    setGenerateSceneMessage('Generating a panoramic learning scene...');
-
-    try {
-      const result = await onGenerateSceneFromPrompt(trimmedPrompt);
-      setGenerateSceneStatus('success');
-      setGenerateSceneMessage(
-        result.revisedPrompt?.trim()
-          ? '360 scene generated with a refined prompt.'
-          : '360 scene generated.'
-      );
-    } catch (error) {
-      setGenerateSceneStatus('error');
-      setGenerateSceneMessage(
-        error instanceof Error
-          ? error.message
-          : 'Scene generation could not finish. Try again.'
-      );
-    }
-  };
-
-  const onImproveSceneSubmit = async () => {
-    if (!hasStoredGenerationPrompt || isGeneratingScene) {
-      return;
-    }
-
-    setGenerateSceneAction('improve');
-    setGenerateSceneStatus('loading');
-    setGenerateSceneMessage('Improving panorama...');
-
-    try {
-      await onImproveScenePanorama();
-      setGenerateSceneStatus('success');
-      setGenerateSceneMessage('Panorama regenerated.');
-    } catch (error) {
-      setGenerateSceneStatus('error');
-      setGenerateSceneMessage(
-        error instanceof Error
-          ? error.message
-          : 'Could not generate the scene right now. Try again shortly.'
-      );
-    }
   };
 
   const openPanoramaUpload = () => {
@@ -709,51 +651,20 @@ function Sidebar({
             : ''}
         </p>
       </div>
-      <div className="generate-scene-card">
-        <div className="generate-scene-heading">
-          <strong>Generate 360 Scene</strong>
-          <p className="helper-note">AI-generated scene will replace the current active scene image.</p>
-        </div>
-        <form className="generate-scene-form" onSubmit={onGenerateSceneSubmit}>
-          <input
-            className="generate-scene-input"
-            type="text"
-            value={generateScenePrompt}
-            onChange={onGenerateScenePromptChange}
-            placeholder="Describe a 360 learning environment..."
-            disabled={isGeneratingScene}
-            aria-label="Describe a 360 learning environment"
-          />
-          <button
-            type="submit"
-            className="ui-button ui-button-primary mini-button generate-scene-button"
-            disabled={!canGenerateScene}
-          >
-            {isGeneratingScene && generateSceneAction === 'generate' ? 'Generating...' : 'Generate'}
-          </button>
-        </form>
-        {generateSceneStatus !== 'idle' && generateSceneMessage ? (
-          <p
-            className={`generate-scene-status generate-scene-status-${generateSceneStatus}`}
-            role="status"
-            aria-live="polite"
-          >
-            {generateSceneMessage}
-          </p>
-        ) : null}
-        {hasStoredGenerationPrompt ? (
-          <button
-            type="button"
-            className="ui-button ui-button-secondary mini-button"
-            onClick={onImproveSceneSubmit}
-            disabled={isGeneratingScene}
-          >
-            {isGeneratingScene && generateSceneAction === 'improve'
-              ? 'Improving panorama...'
-              : 'Regenerate / Improve Panorama'}
-          </button>
-        ) : null}
-      </div>
+      <SceneRevisionControls
+        key={`${project.id}:${activeScene.id}`}
+        scene={activeScene}
+        isProjectChangePending={isProjectChangePending || isSavingProjectToCloud}
+        hasPreviousRevision={hasPreviousRevision}
+        previousRevisionReady={previousRevisionReady}
+        previousRevisionError={previousRevisionError}
+        onRetryPreviousRevision={onRetryPreviousRevision}
+        onGeneratePreview={onGenerateScenePreview}
+        onAccept={onAcceptSceneRevision}
+        onBack={onBackSceneRevision}
+        onRequestImprovement={onRequestSceneImprovement}
+        onAcceptImprovement={onAcceptSceneImprovement}
+      />
       <div className="scene-source-actions">
         <button
           type="button"
