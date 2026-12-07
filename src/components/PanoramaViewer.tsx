@@ -111,7 +111,7 @@ function PanoramaViewer({
   const placementTouchRef = useRef<{ x: number; y: number; touchId: number } | null>(null);
   const projectedPolygonSignatureRef = useRef('');
   const projectedDrawingSignatureRef = useRef('');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [hasPanoramaError, setHasPanoramaError] = useState(false);
   const [isPanoramaLoading, setIsPanoramaLoading] = useState(false);
   const [isLoadingOverlayVisible, setIsLoadingOverlayVisible] = useState(false);
   const [editorPopoverStyle, setEditorPopoverStyle] = useState<CSSProperties | null>(null);
@@ -119,11 +119,7 @@ function PanoramaViewer({
   const [showPreviewEntryRipple, setShowPreviewEntryRipple] = useState(false);
   const [projectedPolygons, setProjectedPolygons] = useState<ProjectedPolygon[]>([]);
   const [projectedDrawingPoints, setProjectedDrawingPoints] = useState<ScreenPoint[]>([]);
-  const isEmptySceneState = !hasSceneMedia && !errorMessage;
-  const fallbackTitle = isEmptySceneState ? 'Select or generate a scene' : errorMessage ?? 'This scene could not be loaded.';
-  const fallbackDescription = isEmptySceneState
-    ? 'Start by describing a learning environment or choosing a location from the catalog.'
-    : 'Try selecting a different panorama or generating a new scene to continue.';
+  const isEmptySceneState = !hasSceneMedia && !hasPanoramaError;
 
   useEffect(() => {
     onActivateHotspotRef.current = onActivateHotspot;
@@ -341,7 +337,7 @@ function PanoramaViewer({
     if (trimmedPanoramaUrl === '') {
       renderedHotspotIdsRef.current.clear();
       setIsPanoramaLoading(false);
-      setErrorMessage(null);
+      setHasPanoramaError(false);
       return;
     }
 
@@ -354,7 +350,7 @@ function PanoramaViewer({
       viewerRef.current = null;
     }
 
-    setErrorMessage(null);
+    setHasPanoramaError(false);
     setIsPanoramaLoading(true);
 
     const viewerConfig = {
@@ -459,7 +455,7 @@ function PanoramaViewer({
     viewer.on('error', () => {
       clearAutoRotateResume();
       setIsPanoramaLoading(false);
-      setErrorMessage('This scene could not be loaded.');
+      setHasPanoramaError(true);
     });
 
     const handleContextMenu = (event: MouseEvent) => {
@@ -1117,15 +1113,21 @@ function PanoramaViewer({
             </div>
           </div>
         ) : null}
-        {!hasSceneMedia || errorMessage ? (
+        {!hasSceneMedia || hasPanoramaError ? (
           <div className="viewer-fallback-overlay viewer-fallback-overlay-empty" role="status" aria-live="polite">
             <div className="viewer-empty-ripple" aria-hidden="true">
               <div className="viewer-empty-ripple-core" />
               <div className="viewer-empty-ripple-rings" />
               <div className="viewer-empty-ripple-sheen" />
             </div>
-            <p className="viewer-empty-message">{fallbackTitle}</p>
-            <p className="viewer-empty-subtext">{fallbackDescription}</p>
+            {isEmptySceneState ? (
+              <>
+                <p className="viewer-empty-message">Select or generate a scene</p>
+                <p className="viewer-empty-subtext">
+                  Start by describing a learning environment or choosing a location from the catalog.
+                </p>
+              </>
+            ) : null}
           </div>
         ) : null}
         {!isPreviewMode && editorPopoverContent ? (
