@@ -594,8 +594,8 @@ select {
   transform: translateY(-1px);
 }
 
-.context-panel-done {
-  min-height: 34px;
+.context-panel-save {
+  min-height: 40px;
   padding: 0 14px;
   border-radius: 999px;
   font-weight: 700;
@@ -4783,20 +4783,9 @@ select {
   gap: 10px;
 }
 
-.done-button {
-  width: auto;
-  border-color: rgba(137, 214, 170, 0.72);
-  color: #165536;
-  background:
-    radial-gradient(circle at top, rgba(255, 255, 255, 0.26), transparent 54%),
-    linear-gradient(180deg, rgba(229, 255, 238, 0.98), rgba(203, 246, 219, 0.96));
-  box-shadow:
-    0 8px 18px rgba(83, 166, 112, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.5);
-}
-
-.done-button:hover:enabled {
-  color: #0f472b;
+.context-panel-save-status {
+  color: rgba(255, 255, 255, 0.94);
+  background: rgba(12, 12, 18, 0.88);
 }
 
 .quiz-option-list {
@@ -7039,9 +7028,9 @@ select {
     gap: 10px;
   }
 
-  .context-panel-done {
+  .context-panel-save {
     flex: 1 1 auto;
-    min-height: 36px;
+    min-height: 40px;
   }
 
   .context-panel-close {

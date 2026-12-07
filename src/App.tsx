@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ChangeEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, ChangeEvent, SetStateAction } from 'react';
 import Layout from './components/Layout';
 import AuthControls from './components/AuthControls';
 import AuthModal, { type AuthModalMode } from './components/AuthModal';
@@ -49,10 +49,18 @@ import { exportProjectToJson, importProjectFromFile } from './utils/exportImport
 import { imageFileToDataUrl } from './utils/fileAssets';
 import { getBrowserName, getDeviceType, getOrCreateAnalyticsSessionId, resetAnalyticsSessionId } from './utils/analyticsSession';
 import { getClassroomSlugFromPath } from './utils/classroomLinks';
+import {
+  clearCloudProjectLink,
+  createCloudProjectId,
+  readCloudProjectLink,
+  writeCloudProjectLink,
+  type CloudProjectLink
+} from './utils/cloudProjectLink';
 import { clearLocalDraft, loadLocalDraft, saveLocalDraft } from './utils/localDraft';
 import { featuredExternalExperiences } from './data/featuredExternalExperiences';
 import { SCENE_LIBRARY_ITEMS, STARTER_SCENE_PANORAMA_URL } from './utils/sceneLibrary';
 import { createProjectFromTemplate } from './utils/templates';
+import { validateProjectData } from './utils/validation';
 
 const DEFAULT_PANORAMA_URL = STARTER_SCENE_PANORAMA_URL;
 
@@ -586,9 +594,20 @@ function App() {
           : createDefaultProject(),
     [initialLoad, isBootstrappingClassroomRoute]
   );
-  const [project, setProject] = useState<Project>(
-    initialProject
-  );
+  const [cloudSaveStatus, setCloudSaveStatus] = useState<CloudSaveStatus>('idle');
+  const [cloudSaveError, setCloudSaveError] = useState<string | null>(null);
+  const cloudSaveInFlightRef = useRef(false);
+  const [project, setProjectState] = useState<Project>(initialProject);
+  const projectRef = useRef(initialProject);
+  const setProject = useCallback((update: SetStateAction<Project>) => {
+    const nextProject = typeof update === 'function' ? update(projectRef.current) : update;
+    if (nextProject !== projectRef.current && !cloudSaveInFlightRef.current) {
+      setCloudSaveStatus('idle');
+      setCloudSaveError(null);
+    }
+    projectRef.current = nextProject;
+    setProjectState(nextProject);
+  }, []);
   const [selectedHotspotId, setSelectedHotspotId] = useState<string | null>(null);
   const [, setCurrentView] = useState({ yaw: 0, pitch: 0 });
   const [appMode, setAppMode] = useState<AppMode>(isBootstrappingClassroomRoute ? 'preview' : 'edit');
@@ -608,7 +627,7 @@ function App() {
   const [activeAnalyticsProjectId, setActiveAnalyticsProjectId] = useState<string | null>(null);
   const [activeAnalyticsProjectOwnerId, setActiveAnalyticsProjectOwnerId] = useState<string | null>(null);
   const [activeAnalyticsProjectSource, setActiveAnalyticsProjectSource] = useState<AnalyticsProjectSource>(null);
-  const [cloudSaveStatus, setCloudSaveStatus] = useState<CloudSaveStatus>('idle');
+  const [pendingEditorOperations, setPendingEditorOperations] = useState(0);
   const [cloudProjects, setCloudProjects] = useState<SavedProjectSummary[]>([]);
   const [cloudProjectsStatus, setCloudProjectsStatus] = useState<CloudProjectsStatus>('idle');
   const [cloudProjectsError, setCloudProjectsError] = useState<string | null>(null);
@@ -662,6 +681,13 @@ function App() {
   const arVideoRef = useRef<HTMLVideoElement | null>(null);
   const arStreamRef = useRef<MediaStream | null>(null);
   const hasMountedRef = useRef(false);
+  const pendingEditorOperationsRef = useRef(0);
+  const projectGenerationRef = useRef(0);
+  const activeCloudLinkRef = useRef<CloudProjectLink | null>(null);
+  const pendingCloudLinkRef = useRef<CloudProjectLink | null>(null);
+  const restoredCloudLinkRef = useRef(false);
+  const currentUserIdRef = useRef(user?.id ?? null);
+  const currentPanelRef = useRef({ isOpen: isContextPanelOpen, section: activeEditSection, hotspotId: selectedHotspotId });
   const cloudProjectsRequestIdRef = useRef(0);
   const analyticsRequestIdRef = useRef(0);
   const noticeTimeoutRef = useRef<number | null>(null);
@@ -681,6 +707,44 @@ function App() {
   const completedProjectSessionKeyRef = useRef<string | null>(null);
   const initialClassroomSlugRef = useRef(initialClassroomSlug);
   const hasResolvedInitialClassroomRouteRef = useRef(false);
+
+  useLayoutEffect(() => {
+    currentUserIdRef.current = user?.id ?? null;
+    currentPanelRef.current = {
+      isOpen: isContextPanelOpen,
+      section: activeEditSection,
+      hotspotId: selectedHotspotId
+    };
+  }, [user?.id, isContextPanelOpen, activeEditSection, selectedHotspotId]);
+
+  const trackEditorOperation = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
+    pendingEditorOperationsRef.current += 1;
+    setPendingEditorOperations(pendingEditorOperationsRef.current);
+    return Promise.resolve().then(operation).finally(() => {
+      pendingEditorOperationsRef.current -= 1;
+      setPendingEditorOperations(pendingEditorOperationsRef.current);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id || !initialLoad.restored || isBootstrappingClassroomRoute || restoredCloudLinkRef.current) return;
+    restoredCloudLinkRef.current = true;
+    if (projectGenerationRef.current !== 0) return;
+
+    const link = readCloudProjectLink(user.id, projectRef.current.id);
+    if (!link) return;
+    if (!link.confirmed) {
+      pendingCloudLinkRef.current = link;
+      return;
+    }
+
+    activeCloudLinkRef.current = link;
+    setCloudProjectId(link.cloudProjectId);
+    setActiveCloudProjectOwnerId(link.userId);
+    setActiveAnalyticsProjectId(link.cloudProjectId);
+    setActiveAnalyticsProjectOwnerId(link.userId);
+    setActiveAnalyticsProjectSource('owned');
+  }, [user?.id, initialLoad.restored, isBootstrappingClassroomRoute]);
 
   useEffect(() => () => {
     cloudProjectsRequestIdRef.current += 1;
@@ -1218,14 +1282,6 @@ function App() {
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (cloudSaveStatus === 'saving') {
-      return;
-    }
-
-    setCloudSaveStatus('idle');
-  }, [project]);
 
   const activeScene = useMemo(
     () => project.scenes.find((scene) => scene.id === project.activeSceneId) ?? project.scenes[0],
@@ -2584,6 +2640,24 @@ function App() {
         showCreationOnboarding?: boolean;
       }
     ) => {
+      projectGenerationRef.current += 1;
+      pendingCloudLinkRef.current = null;
+      if (options?.cloudProjectId && options.activeCloudProjectOwnerId) {
+        const link: CloudProjectLink = {
+          userId: options.activeCloudProjectOwnerId,
+          localProjectId: nextProject.id,
+          cloudProjectId: options.cloudProjectId,
+          confirmed: true
+        };
+        activeCloudLinkRef.current = link;
+        writeCloudProjectLink(link);
+      } else {
+        activeCloudLinkRef.current = null;
+        if (!options?.viewingPublishedProjectId && !options?.activeClassroom && options?.appMode !== 'preview' && currentUserIdRef.current) {
+          const oldLink = readCloudProjectLink(currentUserIdRef.current, nextProject.id);
+          if (oldLink) clearCloudProjectLink(oldLink.userId, oldLink.localProjectId, oldLink.cloudProjectId);
+        }
+      }
       const nextAnalyticsProjectId =
         options?.analyticsProjectId ??
         options?.cloudProjectId ??
@@ -2634,7 +2708,7 @@ function App() {
       setActiveEditSection('project');
       setIsContextPanelOpen(options?.isContextPanelOpen ?? true);
       setShowCreationOnboarding(options?.showCreationOnboarding ?? !projectHasValidActiveScene(nextProject));
-      setCloudSaveStatus('idle');
+      setCloudSaveStatus(cloudSaveInFlightRef.current ? 'saving' : 'idle');
     },
     []
   );
@@ -2642,6 +2716,9 @@ function App() {
   const resetAppForLoggedOutStart = useCallback(() => {
     const blankProject = createDefaultProject();
 
+    projectGenerationRef.current += 1;
+    activeCloudLinkRef.current = null;
+    pendingCloudLinkRef.current = null;
     cloudProjectsRequestIdRef.current += 1;
     analyticsRequestIdRef.current += 1;
     skipNextLocalDraftSaveRef.current = true;
@@ -2660,6 +2737,7 @@ function App() {
     setCloudProjectsStatus('idle');
     setCloudProjectsError(null);
     setCloudSaveStatus('idle');
+    setCloudSaveError(null);
     setPublishedProjects([]);
     setPublishedProjectsLoading(false);
     setPublishedProjectsError(null);
@@ -2777,31 +2855,103 @@ function App() {
     }
   }, [activeClassroom, appMode, project, resetAppForLoggedOutStart, user?.id, viewingPublishedProjectId]);
 
-  const handleSaveProjectToAccount = useCallback(async () => {
+  const saveCurrentProject = useCallback(async (saveCopy = false): Promise<boolean> => {
+    if (cloudSaveInFlightRef.current) {
+      return false;
+    }
     if (!user?.id) {
       setImportError('Log in to save projects to your account.');
       setAuthModalMode('signIn');
-      return;
+      return false;
     }
 
-    setCloudSaveStatus('saving');
-    setImportError(null);
-    const isSavingCopyFromPublishedExplore = isViewingOtherUsersPublishedProject;
-    const canUpdateExistingCloudProject = Boolean(
-      cloudProjectId && activeCloudProjectOwnerId && activeCloudProjectOwnerId === user.id
-    );
+    if (
+      (saveCopy && (!isViewingOtherUsersPublishedProject || Boolean(activeClassroom))) ||
+      (!saveCopy && (!canEditCurrentProject || (cloudProjectId && activeCloudProjectOwnerId !== user.id)))
+    ) {
+      const message = 'Unable to save. You can only edit projects you own; save a copy of a community experience first.';
+      setCloudSaveError(message);
+      setImportError(message);
+      setCloudSaveStatus('error');
+      return false;
+    }
 
+    if (pendingEditorOperationsRef.current > 0) {
+      setCloudSaveError('Wait for the image or scene operation to finish, then save again.');
+      setCloudSaveStatus('error');
+      return false;
+    }
+
+    const snapshot = projectRef.current;
+    const validation = validateProjectData(snapshot);
+    if (!validation.ok) {
+      const message = `Unable to save. Your changes are still available in this editor. ${validation.error}`;
+      setCloudSaveError(message);
+      if (saveCopy) setImportError(message);
+      setCloudSaveStatus('error');
+      return false;
+    }
+
+    const ownerId = user.id;
+    const generation = projectGenerationRef.current;
+    const currentLink = activeCloudLinkRef.current;
+    const existingProjectId = !saveCopy && currentLink?.confirmed &&
+      currentLink.userId === ownerId && currentLink.localProjectId === snapshot.id
+      ? currentLink.cloudProjectId
+      : !saveCopy && cloudProjectId && activeCloudProjectOwnerId === ownerId
+        ? cloudProjectId
+        : undefined;
+
+    cloudSaveInFlightRef.current = true;
+    setCloudSaveStatus('saving');
+    setCloudSaveError(null);
+    setImportError(null);
+    if (!saveCopy) saveLocalDraft(snapshot);
+
+    let completedInCurrentProject = false;
     try {
+      let pendingLink: CloudProjectLink | null = null;
+      if (!existingProjectId) {
+        const previousPending = pendingCloudLinkRef.current;
+        pendingLink = previousPending && previousPending.userId === ownerId &&
+          previousPending.localProjectId === snapshot.id && !previousPending.confirmed
+          ? previousPending
+          : {
+              userId: ownerId,
+              localProjectId: snapshot.id,
+              cloudProjectId: createCloudProjectId(),
+              confirmed: false
+            };
+        pendingCloudLinkRef.current = pendingLink;
+        writeCloudProjectLink(pendingLink);
+      }
+
       const savedProject = await saveProjectToCloud({
-        userId: user.id,
-        project,
-        existingProjectId: canUpdateExistingCloudProject ? cloudProjectId : undefined
+        userId: ownerId,
+        project: snapshot,
+        existingProjectId,
+        newProjectId: pendingLink?.cloudProjectId
       });
 
+      if (currentUserIdRef.current !== ownerId || projectGenerationRef.current !== generation) {
+        return false;
+      }
+      completedInCurrentProject = true;
+
+      const hasNewerChanges = projectRef.current !== snapshot || pendingEditorOperationsRef.current > 0;
+      const confirmedLink: CloudProjectLink = {
+        userId: ownerId,
+        localProjectId: snapshot.id,
+        cloudProjectId: savedProject.id,
+        confirmed: true
+      };
+      activeCloudLinkRef.current = confirmedLink;
+      pendingCloudLinkRef.current = null;
+      writeCloudProjectLink(confirmedLink);
       upsertCloudProjectInState(savedProject);
 
-      if (isSavingCopyFromPublishedExplore) {
-        applyLoadedProject(savedProject.project_data, {
+      if (saveCopy) {
+        applyLoadedProject(projectRef.current, {
           cloudProjectId: savedProject.id,
           activeCloudProjectOwnerId: savedProject.user_id,
           analyticsProjectId: savedProject.id,
@@ -2810,9 +2960,8 @@ function App() {
           notice: null,
           appMode: 'edit',
           isContextPanelOpen: true,
-          showCreationOnboarding: !projectHasValidActiveScene(savedProject.project_data)
+          showCreationOnboarding: !projectHasValidActiveScene(projectRef.current)
         });
-        showTemporaryNotice('Saved a copy to your account');
       } else {
         setCloudProjectId(savedProject.id);
         setActiveCloudProjectOwnerId(savedProject.user_id);
@@ -2821,25 +2970,54 @@ function App() {
         setActiveAnalyticsProjectSource('owned');
         setViewingPublishedProjectId(null);
         setViewingPublishedProjectOwnerId(null);
-        showTemporaryNotice(canUpdateExistingCloudProject ? 'Project saved to your account' : 'Project saved to your account');
+      }
+
+      saveLocalDraft(projectRef.current);
+      if (hasNewerChanges) {
+        const message = 'New changes were made while saving. Your edits are still here; save again to include them.';
+        setCloudSaveError(message);
+        setCloudSaveStatus('error');
+        if (saveCopy) setImportError(message);
+        return false;
       }
 
       setCloudSaveStatus('saved');
+      showTemporaryNotice(saveCopy ? 'Saved a copy to your account' : 'Saved to Account');
+      return true;
     } catch (error) {
-      setCloudSaveStatus('error');
-      setImportError(getFriendlyCloudProjectErrorMessage(error));
+      if (currentUserIdRef.current === ownerId && projectGenerationRef.current === generation) {
+        completedInCurrentProject = true;
+        const message = `Unable to save. Your changes are still available in this editor. ${getFriendlyCloudProjectErrorMessage(error)}`;
+        setCloudSaveStatus('error');
+        setCloudSaveError(message);
+        if (saveCopy) setImportError(message);
+      }
+      return false;
+    } finally {
+      cloudSaveInFlightRef.current = false;
+      if (!completedInCurrentProject) {
+        setCloudSaveStatus('idle');
+      }
     }
   }, [
+    activeClassroom,
     activeCloudProjectOwnerId,
     applyLoadedProject,
+    canEditCurrentProject,
     cloudProjectId,
     isViewingOtherUsersPublishedProject,
-    project,
     showTemporaryNotice,
     upsertCloudProjectInState,
-    user?.id,
-    user
+    user?.id
   ]);
+
+  const handleSaveProjectToAccount = useCallback(() => {
+    void saveCurrentProject();
+  }, [saveCurrentProject]);
+
+  const handleSaveCopyToAccount = useCallback(() => {
+    void saveCurrentProject(true);
+  }, [saveCurrentProject]);
 
   const handleOpenCloudProject = useCallback(
     async (projectId: string) => {
@@ -3072,6 +3250,11 @@ function App() {
         }
 
         if (cloudProjectId === projectId) {
+          const currentLink = activeCloudLinkRef.current;
+          if (currentLink?.cloudProjectId === projectId) {
+            clearCloudProjectLink(currentLink.userId, currentLink.localProjectId, currentLink.cloudProjectId);
+            activeCloudLinkRef.current = null;
+          }
           setCloudProjectId(null);
           setActiveCloudProjectOwnerId(null);
           setActiveAnalyticsProjectId(null);
@@ -3558,6 +3741,19 @@ function App() {
     }
   }, [placementMode.type]);
 
+  const handleSaveAndCloseContextPanel = useCallback(async () => {
+    const originalPanel = currentPanelRef.current;
+    const saved = await saveCurrentProject();
+    const currentPanel = currentPanelRef.current;
+    if (
+      saved && currentPanel.isOpen &&
+      currentPanel.section === originalPanel.section &&
+      currentPanel.hotspotId === originalPanel.hotspotId
+    ) {
+      handleCloseContextPanel();
+    }
+  }, [handleCloseContextPanel, saveCurrentProject]);
+
   const handleToggleViewerOverlays = useCallback(() => {
     setAreViewerOverlaysHidden((current) => !current);
   }, []);
@@ -3703,7 +3899,7 @@ function App() {
               <button
                 type="button"
                 className="ui-button ui-button-primary app-auth-button"
-                onClick={handleSaveProjectToAccount}
+                onClick={handleSaveCopyToAccount}
                 disabled={cloudSaveStatus === 'saving'}
               >
                 {cloudSaveStatus === 'saving' ? 'Saving Copy...' : 'Save a Copy'}
@@ -3773,15 +3969,18 @@ function App() {
               <div className="context-panel-toolbar-actions">
                 <button
                   type="button"
-                  className="ui-button done-button context-panel-done"
-                  onClick={handleCloseContextPanel}
+                  className="ui-button ui-button-primary context-panel-save"
+                  onClick={() => { void handleSaveAndCloseContextPanel(); }}
+                  disabled={cloudSaveStatus === 'saving' || pendingEditorOperations > 0}
+                  aria-busy={cloudSaveStatus === 'saving'}
                 >
-                  Done
+                  {cloudSaveStatus === 'saving' ? 'Saving...' : 'Save'}
                 </button>
                 <button
                   type="button"
                   className="context-panel-close"
                   onClick={handleCloseContextPanel}
+                  disabled={cloudSaveStatus === 'saving'}
                   aria-label="Close selected details"
                   title="Close selected details"
                 >
@@ -3789,6 +3988,16 @@ function App() {
                 </button>
               </div>
             </div>
+            {cloudSaveError ? (
+              <p className="auth-modal-status auth-modal-status-error context-panel-save-status" role="alert">
+                {cloudSaveError}
+              </p>
+            ) : null}
+            {pendingEditorOperations > 0 ? (
+              <p className="auth-modal-status context-panel-save-status" role="status">
+                Wait for the image or scene operation to finish before saving.
+              </p>
+            ) : null}
             {selectedHotspot ? (
               <>
                 <section className="panel context-panel-primary">
@@ -3802,7 +4011,9 @@ function App() {
                     destinationScenes={project.scenes.filter((scene) => scene.id !== activeScene.id)}
                     isPlacementModeActive={placementMode.type !== 'idle'}
                     onStartMovingHotspot={handleStartMovingSelectedHotspot}
-                    onUploadHotspotImage={handleUploadHotspotImage}
+                    onUploadHotspotImage={(hotspotId, file) =>
+                      trackEditorOperation(() => handleUploadHotspotImage(hotspotId, file))
+                    }
                     onUpdateHotspot={handleUpdateHotspot}
                     onDeleteHotspot={handleDeleteHotspot}
                   />
@@ -3829,6 +4040,7 @@ function App() {
               isViewingPublicProject={isViewingPublicProject}
               isViewingOwnedPublishedProject={isViewingOwnedPublishedProject}
               cloudSaveStatus={cloudSaveStatus}
+              isProjectChangePending={pendingEditorOperations > 0}
               walkthroughSectionId={activeWalkthroughStep?.id ?? null}
               onAddScene={handleAddScene}
               onPresentProject={handleEnterPresentationMode}
@@ -3838,10 +4050,10 @@ function App() {
               onUpdateProjectMetadata={handleUpdateProjectMetadata}
               onSelectScene={handleSelectScene}
               onRenameActiveScene={handleRenameActiveScene}
-              onUploadScenePanorama={handleUploadSceneMedia}
-              onGenerateSceneFromPrompt={handleGenerateSceneFromPrompt}
-              onImproveScenePanorama={handleImproveActiveScenePanorama}
-              onCreateSceneFromImageFile={handleCreateSceneFromImageFile}
+              onUploadScenePanorama={(file) => trackEditorOperation(() => handleUploadSceneMedia(file))}
+              onGenerateSceneFromPrompt={(prompt) => trackEditorOperation(() => handleGenerateSceneFromPrompt(prompt))}
+              onImproveScenePanorama={() => trackEditorOperation(handleImproveActiveScenePanorama)}
+              onCreateSceneFromImageFile={(file) => trackEditorOperation(() => handleCreateSceneFromImageFile(file))}
               onDeleteScene={handleDeleteScene}
               onSaveProjectToCloud={handleSaveProjectToAccount}
               onOpenMyProjects={handleOpenMyProjects}
@@ -4220,7 +4432,7 @@ function App() {
                               <button
                                 type="button"
                                 className="ui-button ui-button-primary mini-button"
-                                onClick={handleSaveProjectToAccount}
+                                onClick={handleSaveCopyToAccount}
                                 disabled={cloudSaveStatus === 'saving'}
                               >
                                 {cloudSaveStatus === 'saving' ? 'Saving Copy...' : 'Save a Copy'}

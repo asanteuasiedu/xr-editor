@@ -16,6 +16,7 @@ type SaveProjectToCloudParams = {
   userId: string;
   project: Project;
   existingProjectId?: string | null;
+  newProjectId?: string;
   status?: 'draft' | 'published';
 };
 
@@ -212,6 +213,7 @@ export async function saveProjectToCloud({
   userId,
   project,
   existingProjectId,
+  newProjectId,
   status
 }: SaveProjectToCloudParams): Promise<CloudProject> {
   const client = requireSupabaseClient();
@@ -255,12 +257,16 @@ export async function saveProjectToCloud({
     .from('projects')
     .insert({
       ...payload,
+      ...(newProjectId ? { id: newProjectId } : {}),
       status: status ?? 'draft'
     })
     .select('*')
     .single();
 
   if (error) {
+    if (newProjectId && error.code === '23505') {
+      return saveProjectToCloud({ userId, project, existingProjectId: newProjectId });
+    }
     logProjectRequestError('insert', error, responseStatus, project);
     throw projectRequestError(error, responseStatus);
   }

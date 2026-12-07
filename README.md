@@ -68,6 +68,8 @@ Local-first XR editor prototype built with Vite + React + TypeScript.
 
 ## Cloud Projects
 - Authenticated users can now save full XR editor projects to their account without changing the existing local-draft workflow.
+- The authoring panel's **Save** action saves the complete project to the account and closes the panel only after confirmation. If saving fails or edits arrive during the request, the panel stays open and the local draft remains available.
+- The browser remembers the cloud project associated with its local draft so later saves update the same project. New saves use a stable project ID when retrying an interrupted request.
 - Guests can generate or select a scene and preview it, but only authenticated users can author, save, or publish projects.
 - Saved projects now appear in the signed-in profile panel as experience cards with an active-scene panorama preview, title, and `Draft` / `Published` badge.
 - Logged-in users can also create a brand-new saved XR project directly from the profile grid by choosing **Upload** or **Generate**. New projects are saved as `Draft` by default.

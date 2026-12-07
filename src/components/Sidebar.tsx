@@ -39,6 +39,7 @@ type SidebarProps = {
   isViewingPublicProject: boolean;
   isViewingOwnedPublishedProject: boolean;
   cloudSaveStatus: 'idle' | 'saving' | 'saved' | 'error';
+  isProjectChangePending: boolean;
   walkthroughSectionId: EditSection | null;
   onAddScene: () => void;
   onPresentProject: () => void;
@@ -258,6 +259,7 @@ function Sidebar({
   isViewingPublicProject,
   isViewingOwnedPublishedProject,
   cloudSaveStatus,
+  isProjectChangePending,
   walkthroughSectionId,
   onAddScene,
   onPresentProject,
@@ -298,6 +300,8 @@ function Sidebar({
   const isSavingProjectToCloud = cloudSaveStatus === 'saving';
   const cloudSaveButtonLabel = isSavingProjectToCloud
     ? 'Saving to Account...'
+    : isProjectChangePending
+      ? 'Wait for the current image or scene operation to finish'
     : isCloudProjectLinked
       ? 'Update Saved Project'
       : isViewingPublicProject
@@ -455,7 +459,7 @@ function Sidebar({
               aria-label={cloudSaveButtonLabel}
               title={cloudSaveButtonLabel}
               onClick={onSaveProjectToCloud}
-              disabled={isSavingProjectToCloud}
+              disabled={isSavingProjectToCloud || isProjectChangePending}
             >
               <CloudSaveIcon aria-hidden="true" />
             </button>
@@ -469,6 +473,7 @@ function Sidebar({
               <ProjectsIcon aria-hidden="true" />
             </button>
           </div>
+          {cloudSaveStatus === 'saved' ? <p className="helper-note" role="status">Saved to Account</p> : null}
           <p className="helper-note">{accountSavingHelperCopy}</p>
         </>
       ) : (
