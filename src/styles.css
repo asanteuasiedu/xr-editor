@@ -2685,6 +2685,66 @@ select {
 
 .profile-modal-card {
   width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+}
+
+.password-callback-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: radial-gradient(ellipse at 30% 0%, rgba(82, 52, 141, 0.42), transparent 52%), #080a12;
+}
+
+.password-callback-card {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+}
+
+.password-callback-return {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.profile-password-section {
+  display: grid;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.profile-password-section summary {
+  color: rgba(241, 244, 255, 0.94);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.profile-password-section[open] > :not(summary) {
+  margin-top: 14px;
+}
+
+.auth-forgot-link {
+  justify-self: center;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  color: #c5baff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.auth-forgot-link:focus-visible,
+.profile-password-section summary:focus-visible {
+  outline: 2px solid #b9a8ff;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.auth-forgot-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .my-projects-modal-card {
@@ -2727,6 +2787,7 @@ select {
   text-transform: uppercase;
 }
 
+.auth-modal-heading h1,
 .auth-modal-heading h2 {
   margin: 0;
   font-size: clamp(1.55rem, 3vw, 1.95rem);

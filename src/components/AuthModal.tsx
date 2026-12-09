@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { CloseIcon } from './icons';
 
@@ -16,7 +16,9 @@ function normalizeEmail(value: string) {
 }
 
 function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
-  const { signIn, signUp, isConfigured } = useAuth();
+  const { signIn, signUp, requestPasswordReset, isConfigured } = useAuth();
+  const [forgotPassword, setForgotPassword] = useState(false);
+  const resetRequestRef = useRef(0);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
@@ -24,19 +26,22 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
 
   useEffect(() => {
     if (!isOpen) {
+      resetRequestRef.current += 1;
       setStatus('idle');
       setMessage(null);
       setPassword('');
+      setForgotPassword(false);
     }
   }, [isOpen]);
 
   const normalizedEmail = normalizeEmail(email);
   const passwordValue = password;
-  const canSubmit = Boolean(normalizedEmail && passwordValue) && status !== 'loading';
-  const modalTitle = mode === 'signIn' ? 'Log in to Udēēsa' : 'Create your Udēēsa account';
-  const submitLabel = status === 'loading' ? (mode === 'signIn' ? 'Logging in...' : 'Creating account...') : mode === 'signIn' ? 'Log In' : 'Create Account';
+  const canSubmit = Boolean(normalizedEmail && (forgotPassword || passwordValue)) && status !== 'loading' && !(forgotPassword && status === 'success');
+  const modalTitle = forgotPassword ? 'Reset your password' : mode === 'signIn' ? 'Log in to Udēēsa' : 'Create your Udēēsa account';
+  const submitLabel = forgotPassword ? (status === 'loading' ? 'Sending...' : 'Send password link') : status === 'loading' ? (mode === 'signIn' ? 'Logging in...' : 'Creating account...') : mode === 'signIn' ? 'Log In' : 'Create Account';
   const switchLabel = mode === 'signIn' ? 'Need an account? Sign Up' : 'Already have an account? Log In';
   const helperCopy = useMemo(() => {
+    if (forgotPassword && isConfigured) return 'Enter your account email to request a password link.';
     if (isConfigured) {
       return mode === 'signIn'
         ? 'Log in to sync your future projects and profile features when they arrive.'
@@ -44,7 +49,7 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
     }
 
     return 'Authentication needs Supabase environment variables before sign in and sign up can work.';
-  }, [isConfigured, mode]);
+  }, [forgotPassword, isConfigured, mode]);
 
   if (!isOpen) {
     return null;
@@ -59,8 +64,16 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
 
     setStatus('loading');
     setMessage(null);
+    const resetRequest = forgotPassword ? ++resetRequestRef.current : null;
 
     try {
+      if (forgotPassword) {
+        await requestPasswordReset(normalizedEmail);
+        if (resetRequest !== resetRequestRef.current) return;
+        setStatus('success');
+        setMessage('If an account exists for this email, you will receive a password link.');
+        return;
+      }
       if (mode === 'signIn') {
         await signIn(normalizedEmail, passwordValue);
         setStatus('idle');
@@ -79,6 +92,7 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
       setStatus('idle');
       onClose();
     } catch (error) {
+      if (resetRequest !== null && resetRequest !== resetRequestRef.current) return;
       setStatus('error');
       setMessage(error instanceof Error ? error.message : 'Authentication could not be completed right now.');
     }
@@ -123,7 +137,7 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
             />
           </label>
 
-          <label className="auth-modal-field">
+          {!forgotPassword ? <label className="auth-modal-field">
             <span>Password</span>
             <input
               type="password"
@@ -139,7 +153,7 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
               placeholder="Enter your password"
               disabled={status === 'loading'}
             />
-          </label>
+          </label> : null}
 
           {message ? (
             <p
@@ -161,14 +175,23 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
               type="button"
               className="ui-button ui-button-secondary auth-modal-switch"
               onClick={() => {
-                onSwitchMode(mode === 'signIn' ? 'signUp' : 'signIn');
+                if (forgotPassword) setForgotPassword(false);
+                else onSwitchMode(mode === 'signIn' ? 'signUp' : 'signIn');
                 setStatus('idle');
                 setMessage(null);
               }}
               disabled={status === 'loading'}
             >
-              {switchLabel}
+              {forgotPassword ? 'Back to Log In' : switchLabel}
             </button>
+            {mode === 'signIn' && !forgotPassword ? (
+              <button type="button" className="auth-forgot-link" disabled={status === 'loading'} onClick={() => {
+                setForgotPassword(true);
+                setPassword('');
+                setStatus('idle');
+                setMessage(null);
+              }}>Forgot Password?</button>
+            ) : null}
           </div>
         </form>
       </div>

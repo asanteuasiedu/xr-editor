@@ -17,6 +17,10 @@ Local-first XR editor prototype built with Vite + React + TypeScript.
    ```
 3. Open the local URL shown in terminal (usually `http://localhost:5173`).
 
+## Build Artifacts
+- Run `npm run build` before serving or deploying `dist`, then run `node tests/verifyBuildArtifacts.mjs` to verify that the generated entry point and its assets match.
+- `dist/index.html` is tracked but generated assets are ignored. Do not deploy that tracked file on its own; a clean checkout needs a fresh build.
+
 ## Authentication
 - Authentication now uses Supabase Auth on the client so users can sign up, log in, and log out while keeping ownership and editing tied to real accounts.
 - Guests can still access the starting page, generate a 360 scene, select a catalog location, and browse Explore.
@@ -35,6 +39,16 @@ Local-first XR editor prototype built with Vite + React + TypeScript.
   1. In your Vercel project settings, add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
   2. Redeploy after saving the variables.
 - Only the public anon key is used in the frontend. Do not expose a Supabase service-role key in Vite environment variables.
+
+### Password setup and recovery
+- Invited users can set a password from an invitation link or from **Profile > Edit Profile > Set or change password** while signed in. Existing invitations to the site root are supported.
+- The login form offers **Forgot Password**. Recovery links use the existing root redirect and are handled at `/auth/set-password` in an isolated, per-tab session. Signup confirmation requires an explicit choice before changing the editor account.
+- In Supabase Auth URL Configuration, an administrator must verify that the existing `https://editor.udeesa.com/` root redirect remains allowed. Add exact staging and local root URLs as needed. Vercel must serve the SPA at `/auth/set-password` for callback refreshes.
+- Verify the live email templates, invitation expiry, SMTP provider, rate limits, and password/security settings before rollout. Password changes may invalidate other sessions for the same user depending on Supabase settings. The callback does not automatically sign the student into the editor.
+- Test with authorized staging accounts and staging email delivery before deploying. Never put service-role keys or real students' credentials in client code or logs.
+- Local drafts are stored separately per account and project, with a separate guest scope. Older unscoped `xr-editor.local-draft.v1` data remains on the device but is not restored or assigned automatically because its owner cannot be established. Save or export legacy work before rollout; an owner-verified recovery workflow is still needed for legacy-only drafts.
+- Browser storage is not an isolation boundary against another person with access to the same browser profile or against same-origin scripts. Use separate browser/OS profiles on shared devices.
+- Callback query credentials are rejected and removed from the browser address; a server or intermediary may already have received a query string before the page loads. Email templates should use Supabase's standard fragment-based implicit redirects.
 
 ## Individual Profiles
 - Authenticated users now get an `individual` profile record on first sign-in or first profile refresh.

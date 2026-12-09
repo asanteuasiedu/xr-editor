@@ -4,6 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>XR Editor</title>
+    <script>
+      (() => {
+        const query = new URLSearchParams(location.search);
+        const fragment = new URLSearchParams(location.hash.slice(1));
+        const secrets = ['access_token', 'refresh_token', 'provider_token', 'provider_refresh_token', 'token', 'token_hash', 'code'];
+        const authPath = location.pathname === '/' || location.pathname === '/auth/set-password';
+        const hasSecret = secrets.some((key) => query.has(key) || fragment.has(key));
+        const hasAuthMarker = authPath && ['type', 'error', 'error_code', 'error_description'].some((key) => query.has(key) || fragment.has(key));
+        if (!hasSecret && !hasAuthMarker && location.pathname !== '/auth/set-password') return;
+        const captured = { pathname: location.pathname, search: location.search, hash: location.hash };
+        Object.defineProperty(window, '__udeesaTakeAuthCallback', {
+          configurable: true,
+          value: () => { delete window.__udeesaTakeAuthCallback; return captured; }
+        });
+        history.replaceState(null, '', '/auth/set-password');
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -1,6 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
-import { authConfigurationError, isSupabaseConfigured, supabase } from '../lib/supabaseClient';
+import { authConfigurationError, createEphemeralAuthClient, isSupabaseConfigured, supabase } from '../lib/supabaseClient';
+import { getPasswordErrorMessage, getPasswordResetErrorMessage } from '../lib/passwordUtils';
+import { updatePasswordForSession } from '../lib/passwordSession';
 import type { UserProfile } from '../types/profile';
 import {
   ensureUserProfile,
@@ -18,8 +20,11 @@ type AuthContextValue = {
   loading: boolean;
   profileLoading: boolean;
   isConfigured: boolean;
+  getCurrentUserId: () => string | null;
   signUp: (email: string, password: string) => Promise<SignUpResult>;
   signIn: (email: string, password: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  changePassword: (password: string, currentPassword?: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   updateProfile: (params: {
@@ -75,7 +80,7 @@ function getFriendlyAuthErrorMessage(error: unknown) {
     return 'Sign up is unavailable right now. Please try again shortly.';
   }
 
-  return message;
+  return fallback;
 }
 
 function requireSupabaseClient() {
@@ -117,6 +122,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [profileLoading, setProfileLoading] = useState(false);
+  const currentUserIdRef = useRef<string | null>(null);
+  const authUserIdRef = useRef<string | null>(null);
+  const getCurrentUserId = useCallback(() => authUserIdRef.current, []);
+
+  useLayoutEffect(() => {
+    currentUserIdRef.current = user?.id ?? null;
+  }, [user?.id]);
 
   useEffect(() => {
     if (!supabase) {
@@ -125,29 +137,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     let isMounted = true;
+    let hasAuthEvent = false;
 
     void supabase.auth
       .getSession()
       .then(({ data, error }) => {
-        if (!isMounted) {
+        if (!isMounted || hasAuthEvent) {
           return;
         }
 
         if (error) {
-          console.error('[auth] could not load initial session', error);
+          console.error('[auth] could not load initial session');
         }
 
         const nextSession = data.session ?? null;
+        authUserIdRef.current = nextSession?.user.id ?? null;
         setSession(nextSession);
         setUser(nextSession?.user ?? null);
         setLoading(false);
       })
-      .catch((error: unknown) => {
-        if (!isMounted) {
+      .catch(() => {
+        if (!isMounted || hasAuthEvent) {
           return;
         }
 
-        console.error('[auth] unexpected initial session failure', error);
+        console.error('[auth] unexpected initial session failure');
+        authUserIdRef.current = null;
         setSession(null);
         setUser(null);
         setLoading(false);
@@ -160,6 +175,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      hasAuthEvent = true;
+      authUserIdRef.current = nextSession?.user.id ?? null;
       setSession(nextSession);
       setUser(nextSession?.user ?? null);
       setLoading(false);
@@ -194,12 +211,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         userId: user.id,
         email
       });
-      setProfile(ensuredProfile);
-    } catch (error) {
-      console.error('[auth] could not fetch or create profile', error);
-      setProfile(null);
+      if (currentUserIdRef.current === user.id) setProfile(ensuredProfile);
+    } catch {
+      console.error('[auth] could not fetch or create profile');
+      if (currentUserIdRef.current === user.id) setProfile(null);
     } finally {
-      setProfileLoading(false);
+      if (currentUserIdRef.current === user.id) setProfileLoading(false);
     }
   }, [user?.email, user?.id]);
 
@@ -217,10 +234,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       session,
-      profile,
+      profile: profile?.user_id === user?.id ? profile : null,
       loading,
       profileLoading,
       isConfigured: isSupabaseConfigured,
+      getCurrentUserId,
       async signUp(email: string, password: string) {
         try {
           const client = requireSupabaseClient();
@@ -247,6 +265,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         } catch (error) {
           throw new Error(getFriendlyAuthErrorMessage(error));
+        }
+      },
+      async requestPasswordReset(email: string) {
+        if (!supabase) throw new Error(authConfigurationError);
+        try {
+          const { error } = await supabase.auth.resetPasswordForEmail(email, {
+            redirectTo: `${window.location.origin}/`
+          });
+          if (error) throw error;
+        } catch (error) {
+          throw new Error(getPasswordResetErrorMessage(error));
+        }
+      },
+      async changePassword(password: string, currentPassword?: string) {
+        if (!user?.id) throw new Error('Log in to update your password.');
+        try {
+          await updatePasswordForSession(requireSupabaseClient(), createEphemeralAuthClient, user.id, password, currentPassword);
+        } catch (error) {
+          throw new Error(getPasswordErrorMessage(error));
         }
       },
       async signOut() {
@@ -280,15 +317,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             bio,
             role
           });
-          setProfile(nextProfile);
+          if (currentUserIdRef.current === user.id) setProfile(nextProfile);
         } catch (error) {
           throw new Error(getFriendlyProfileErrorMessage(error));
         } finally {
-          setProfileLoading(false);
+          if (currentUserIdRef.current === user.id) setProfileLoading(false);
         }
       }
     }),
-    [loading, profile, profileLoading, refreshProfile, session, user]
+    [getCurrentUserId, loading, profile, profileLoading, refreshProfile, session, user]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

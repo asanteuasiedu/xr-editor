@@ -12,7 +12,21 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
       auth: {
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true
+        detectSessionInUrl: false
       }
     })
   : null;
+
+export function createEphemeralAuthClient(): SupabaseClient {
+  if (!isSupabaseConfigured) throw new Error(authConfigurationError);
+  const randomBytes = crypto.getRandomValues(new Uint8Array(16));
+  const suffix = Array.from(randomBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      storageKey: `udeesa-password-update-${suffix}`,
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false
+    }
+  });
+}

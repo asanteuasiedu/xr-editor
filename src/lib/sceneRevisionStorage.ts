@@ -11,22 +11,32 @@ export function isOwnedSceneRevision(reference: string, userId: string): boolean
   return isStoredSceneRevision(reference) && reference.slice(STORAGE_PREFIX.length).split('/')[0] === userId;
 }
 
-export async function storeSceneRevisionImage(dataUrl: string, userId: string, revisionId: string): Promise<string> {
+export async function storeSceneRevisionImage(
+  dataUrl: string, userId: string, revisionId: string, isCurrent?: () => boolean
+): Promise<string> {
   if (!supabase) throw new Error('Supabase is not configured.');
   if (!dataUrl.startsWith('data:image/')) return dataUrl;
 
+  const assertCurrent = () => {
+    if (isCurrent && !isCurrent()) throw new Error('The account or project changed while saving.');
+  };
+  assertCurrent();
   const path = `${userId}/${revisionId}`;
   const blob = await (await fetch(dataUrl)).blob();
+  assertCurrent();
   const { error } = await supabase.storage.from(BUCKET).upload(path, blob, {
     contentType: blob.type || 'application/octet-stream',
     upsert: false
   });
+  assertCurrent();
   if (error && (error.status === 409 || error.statusCode === '409' || error.statusCode === 'Duplicate')) {
     const existing = await supabase.storage.from(BUCKET).download(path);
+    assertCurrent();
     if (existing.error || !existing.data) {
       throw new Error('Could not verify the existing revision image. Please try again.');
     }
     const [expected, actual] = await Promise.all([blob.arrayBuffer(), existing.data.arrayBuffer()]);
+    assertCurrent();
     const expectedBytes = new Uint8Array(expected);
     const actualBytes = new Uint8Array(actual);
     if (expectedBytes.length !== actualBytes.length || expectedBytes.some((byte, index) => byte !== actualBytes[index])) {

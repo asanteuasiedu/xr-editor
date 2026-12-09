@@ -3,6 +3,8 @@ import type { CSSProperties, ChangeEvent, SetStateAction } from 'react';
 import Layout from './components/Layout';
 import AuthControls from './components/AuthControls';
 import AuthModal, { type AuthModalMode } from './components/AuthModal';
+import { getAuthTransition } from './lib/authTransitions';
+import { canEditOwnedProject, isProjectOperationCurrent, type ProjectOperationContext } from './utils/projectOperationGuard';
 import ExploreProjectsPanel from './components/ExploreProjectsPanel';
 import ExternalExperienceViewer from './components/ExternalExperienceViewer';
 import ExternalExperienceCardMedia from './components/ExternalExperienceCardMedia';
@@ -60,7 +62,7 @@ import {
   writeCloudProjectLink,
   type CloudProjectLink
 } from './utils/cloudProjectLink';
-import { clearLocalDraft, loadLocalDraft, saveLocalDraft } from './utils/localDraft';
+import { clearLocalDraft, copyGuestDraftToUser, loadLocalDraft, saveLocalDraft } from './utils/localDraft';
 import { featuredExternalExperiences } from './data/featuredExternalExperiences';
 import { SCENE_LIBRARY_ITEMS, STARTER_SCENE_PANORAMA_URL } from './utils/sceneLibrary';
 import { createProjectFromTemplate } from './utils/templates';
@@ -598,10 +600,10 @@ function getScreenSpaceMarkerPosition(hotspot: Hotspot, index: number) {
 }
 
 function App() {
-  const { user } = useAuth();
+  const { user, getCurrentUserId } = useAuth();
   const initialClassroomSlug = useMemo(() => getInitialClassroomSlug(), []);
   const isBootstrappingClassroomRoute = Boolean(initialClassroomSlug);
-  const initialLoad = useMemo(() => loadLocalDraft(), []);
+  const initialLoad = useMemo(() => loadLocalDraft(user?.id ?? null), []);
   const initialWalkthroughDismissed = useMemo(() => loadEditWalkthroughDismissed(), []);
   const initialProject = useMemo(
     () =>
@@ -628,7 +630,9 @@ function App() {
   }, []);
   const [selectedHotspotId, setSelectedHotspotId] = useState<string | null>(null);
   const [, setCurrentView] = useState({ yaw: 0, pitch: 0 });
-  const [appMode, setAppMode] = useState<AppMode>(isBootstrappingClassroomRoute ? 'preview' : 'edit');
+  const [appMode, setAppMode] = useState<AppMode>(
+    isBootstrappingClassroomRoute || (!user && initialLoad.restored && projectHasValidActiveScene(initialProject)) ? 'preview' : 'edit'
+  );
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode | null>(null);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isMyProjectsModalOpen, setIsMyProjectsModalOpen] = useState(false);
@@ -711,6 +715,7 @@ function App() {
   const pendingCloudLinkRef = useRef<CloudProjectLink | null>(null);
   const restoredCloudLinkRef = useRef(false);
   const currentUserIdRef = useRef(user?.id ?? null);
+  const activeDraftOwnerRef = useRef<string | null>(user?.id ?? null);
   const currentPanelRef = useRef({ isOpen: isContextPanelOpen, section: activeEditSection, hotspotId: selectedHotspotId });
   const cloudProjectsRequestIdRef = useRef(0);
   const analyticsRequestIdRef = useRef(0);
@@ -740,6 +745,20 @@ function App() {
       hotspotId: selectedHotspotId
     };
   }, [user?.id, isContextPanelOpen, activeEditSection, selectedHotspotId]);
+
+  const captureProjectOperation = useCallback((includeScene = false): ProjectOperationContext => {
+    const current = projectRef.current;
+    const scene = includeScene ? current.scenes.find((item) => item.id === current.activeSceneId) : undefined;
+    return {
+      userId: currentUserIdRef.current,
+      projectId: current.id,
+      generation: projectGenerationRef.current,
+      ...(scene ? { sceneId: scene.id, scenePanorama: scene.panoramaUrl, sceneRevisionId: scene.currentRevisionId ?? null } : {})
+    };
+  }, []);
+  const projectOperationIsCurrent = useCallback((started: ProjectOperationContext) =>
+    started.userId === getCurrentUserId() &&
+    isProjectOperationCurrent(started, captureProjectOperation(Boolean(started.sceneId))), [captureProjectOperation, getCurrentUserId]);
 
   const trackEditorOperation = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
     pendingEditorOperationsRef.current += 1;
@@ -909,20 +928,20 @@ function App() {
 
     try {
       const projects = await loadUserProjects(user.id);
-      if (requestId !== cloudProjectsRequestIdRef.current) {
+      if (requestId !== cloudProjectsRequestIdRef.current || getCurrentUserId() !== user.id) {
         return;
       }
       setCloudProjects(projects);
       setCloudProjectsStatus('ready');
     } catch (error) {
-      if (requestId !== cloudProjectsRequestIdRef.current) {
+      if (requestId !== cloudProjectsRequestIdRef.current || getCurrentUserId() !== user.id) {
         return;
       }
       setCloudProjects([]);
       setCloudProjectsStatus('error');
       setCloudProjectsError(getFriendlyCloudProjectErrorMessage(error));
     }
-  }, [user?.id]);
+  }, [getCurrentUserId, user?.id]);
 
   const handleOpenProfile = useCallback(() => {
     if (!user) {
@@ -1045,20 +1064,20 @@ function App() {
 
       try {
         const fullProject = await loadCloudProject({ userId, projectId: cloudProject.id });
-        if (requestId === analyticsRequestIdRef.current) {
+        if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === userId && fullProject.user_id === userId) {
           setAnalyticsProject((current) => current?.id === fullProject.id ? fullProject : current);
         }
       } catch (error) {
-        if (requestId === analyticsRequestIdRef.current) {
+        if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === userId) {
           setAnalyticsDetailsError(`Scene details could not be loaded. ${getFriendlyCloudProjectErrorMessage(error)}`);
         }
       } finally {
-        if (requestId === analyticsRequestIdRef.current) {
+        if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === userId) {
           setAnalyticsDetailsLoading(false);
         }
       }
     },
-    []
+    [getCurrentUserId]
   );
 
   const handleViewProjectAnalytics = useCallback(
@@ -1076,20 +1095,20 @@ function App() {
 
       try {
         const events = await loadAnalyticsForProject(cloudProject.id);
-        if (requestId === analyticsRequestIdRef.current) {
+        if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === user.id) {
           setAnalyticsEvents(events);
         }
       } catch (error) {
-        if (requestId === analyticsRequestIdRef.current) {
+        if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === user.id) {
           setAnalyticsError(getFriendlyAnalyticsErrorMessage(error));
         }
       } finally {
-        if (requestId === analyticsRequestIdRef.current) {
+        if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === user.id) {
           setAnalyticsLoading(false);
         }
       }
     },
-    [loadAnalyticsForProject, loadAnalyticsProjectDetails, user?.id]
+    [getCurrentUserId, loadAnalyticsForProject, loadAnalyticsProjectDetails, user?.id]
   );
 
   const handleRefreshProjectAnalytics = useCallback(async () => {
@@ -1106,19 +1125,19 @@ function App() {
 
     try {
       const events = await loadAnalyticsForProject(analyticsProject.id);
-      if (requestId === analyticsRequestIdRef.current) {
+      if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === user.id) {
         setAnalyticsEvents(events);
       }
     } catch (error) {
-      if (requestId === analyticsRequestIdRef.current) {
+      if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === user.id) {
         setAnalyticsError(getFriendlyAnalyticsErrorMessage(error));
       }
     } finally {
-      if (requestId === analyticsRequestIdRef.current) {
+      if (requestId === analyticsRequestIdRef.current && getCurrentUserId() === user.id) {
         setAnalyticsLoading(false);
       }
     }
-  }, [analyticsProject, loadAnalyticsForProject, loadAnalyticsProjectDetails, user?.id]);
+  }, [analyticsProject, getCurrentUserId, loadAnalyticsForProject, loadAnalyticsProjectDetails, user?.id]);
 
   const handleCloseClassroomManager = useCallback(() => {
     setClassroomManagerProject(null);
@@ -1127,11 +1146,12 @@ function App() {
     setProjectClassroomsError(null);
   }, []);
 
-  const refreshClassroomsForProject = useCallback(async (projectId: string) => {
+  const refreshClassroomsForProject = useCallback(async (projectId: string, operation: ProjectOperationContext) => {
     const classrooms = await loadProjectClassrooms(projectId);
+    if (!projectOperationIsCurrent(operation)) return;
     setProjectClassrooms(classrooms);
     setProjectClassroomsError(null);
-  }, []);
+  }, [projectOperationIsCurrent]);
 
   const handleManageProjectClassrooms = useCallback(
     async (cloudProject: SavedProjectSummary) => {
@@ -1151,20 +1171,23 @@ function App() {
         return;
       }
 
+      const operation = captureProjectOperation();
+      if (operation.userId !== user.id) return;
+
       setClassroomManagerProject(cloudProject);
       setProjectClassrooms([]);
       setProjectClassroomsLoading(true);
       setProjectClassroomsError(null);
 
       try {
-        await refreshClassroomsForProject(cloudProject.id);
+        await refreshClassroomsForProject(cloudProject.id, operation);
       } catch (error) {
-        setProjectClassroomsError(getFriendlyClassroomErrorMessage(error));
+        if (projectOperationIsCurrent(operation)) setProjectClassroomsError(getFriendlyClassroomErrorMessage(error));
       } finally {
-        setProjectClassroomsLoading(false);
+        if (projectOperationIsCurrent(operation)) setProjectClassroomsLoading(false);
       }
     },
-    [refreshClassroomsForProject, user?.id]
+    [captureProjectOperation, projectOperationIsCurrent, refreshClassroomsForProject, user?.id]
   );
 
   const handleRefreshManagedClassrooms = useCallback(async () => {
@@ -1174,15 +1197,16 @@ function App() {
 
     setProjectClassroomsLoading(true);
     setProjectClassroomsError(null);
+    const operation = captureProjectOperation();
 
     try {
-      await refreshClassroomsForProject(classroomManagerProject.id);
+      await refreshClassroomsForProject(classroomManagerProject.id, operation);
     } catch (error) {
-      setProjectClassroomsError(getFriendlyClassroomErrorMessage(error));
+      if (projectOperationIsCurrent(operation)) setProjectClassroomsError(getFriendlyClassroomErrorMessage(error));
     } finally {
-      setProjectClassroomsLoading(false);
+      if (projectOperationIsCurrent(operation)) setProjectClassroomsLoading(false);
     }
-  }, [classroomManagerProject, refreshClassroomsForProject]);
+  }, [captureProjectOperation, classroomManagerProject, projectOperationIsCurrent, refreshClassroomsForProject]);
 
   const handleCreateManagedClassroom = useCallback(
     async (name: string, description?: string) => {
@@ -1198,6 +1222,8 @@ function App() {
         throw new Error('You can only create classroom links for projects you own.');
       }
 
+      const operation = captureProjectOperation();
+      if (operation.userId !== user.id) return;
       const createdClassroom = await createProjectClassroom({
         projectId: classroomManagerProject.id,
         ownerUserId: user.id,
@@ -1205,23 +1231,28 @@ function App() {
         description
       });
 
+      if (!projectOperationIsCurrent(operation)) return;
+
       setProjectClassrooms((currentClassrooms) => [createdClassroom, ...currentClassrooms]);
       setProjectClassroomsError(null);
     },
-    [classroomManagerProject, user?.id]
+    [captureProjectOperation, classroomManagerProject, projectOperationIsCurrent, user?.id]
   );
 
   const handleToggleManagedClassroom = useCallback(async (classroomId: string, isActive: boolean) => {
+    const operation = captureProjectOperation();
     const updatedClassroom = await updateProjectClassroom({
       classroomId,
       isActive
     });
 
+    if (!projectOperationIsCurrent(operation)) return;
+
     setProjectClassrooms((currentClassrooms) =>
       currentClassrooms.map((classroom) => (classroom.id === updatedClassroom.id ? updatedClassroom : classroom))
     );
     setProjectClassroomsError(null);
-  }, []);
+  }, [captureProjectOperation, projectOperationIsCurrent]);
 
   const handleDeleteManagedClassroom = useCallback(
     async (classroomId: string) => {
@@ -1235,13 +1266,15 @@ function App() {
         return;
       }
 
+      const operation = captureProjectOperation();
       await deleteProjectClassroom(classroomId);
+      if (!projectOperationIsCurrent(operation)) return;
       setProjectClassrooms((currentClassrooms) =>
         currentClassrooms.filter((classroom) => classroom.id !== classroomId)
       );
       setProjectClassroomsError(null);
     },
-    [projectClassrooms]
+    [captureProjectOperation, projectOperationIsCurrent, projectClassrooms]
   );
 
   const upsertCloudProjectInState = useCallback((nextProject: CloudProject) => {
@@ -1279,7 +1312,8 @@ function App() {
     }
 
     if (skipNextLocalDraftSaveRef.current) {
-      skipNextLocalDraftSaveRef.current = false;
+      // A layout-time account reset can run before this effect for the old project.
+      if (project === projectRef.current) skipNextLocalDraftSaveRef.current = false;
       return;
     }
 
@@ -1290,14 +1324,33 @@ function App() {
       return;
     }
 
+    const ownerId = user?.id ?? null;
+    if (activeDraftOwnerRef.current !== ownerId || currentUserIdRef.current !== ownerId) return;
+
     setSaveState('unsaved');
     const timeoutId = window.setTimeout(() => {
-      const saved = saveLocalDraft(project);
+      if (activeDraftOwnerRef.current !== ownerId || currentUserIdRef.current !== ownerId) return;
+      const saved = saveLocalDraft(project, ownerId);
       setSaveState(saved ? 'saved' : 'unsaved');
     }, 500);
 
     return () => window.clearTimeout(timeoutId);
   }, [activeClassroom, project, user?.id, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+
+  useEffect(() => {
+    const flushDraft = () => {
+      const ownerId = currentUserIdRef.current;
+      if (activeDraftOwnerRef.current !== ownerId || activeClassroom ||
+        (viewingPublishedProjectId && viewingPublishedProjectOwnerId !== ownerId)) return;
+      saveLocalDraft(projectRef.current, ownerId);
+    };
+    window.addEventListener('pagehide', flushDraft);
+    window.addEventListener('udeesa:before-auth-callback', flushDraft);
+    return () => {
+      window.removeEventListener('pagehide', flushDraft);
+      window.removeEventListener('udeesa:before-auth-callback', flushDraft);
+    };
+  }, [activeClassroom, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
 
   useEffect(() => {
     return () => {
@@ -1326,7 +1379,7 @@ function App() {
     isViewingPublishedProject && currentUserId && viewingPublishedProjectOwnerId === currentUserId
   );
   const canEditCurrentProject =
-    Boolean(currentUserId) &&
+    canEditOwnedProject(currentUserId, cloudProjectId, activeCloudProjectOwnerId) &&
     !isViewingClassroomProject &&
     (!isViewingPublishedProject || viewingPublishedProjectOwnerId === currentUserId || isOwnedCloudProject);
   const previousRevision = getPreviousImageRevision(activeScene);
@@ -2704,6 +2757,8 @@ function App() {
         showCreationOnboarding?: boolean;
       }
     ) => {
+      if (options?.cloudProjectId &&
+        (!currentUserIdRef.current || options.activeCloudProjectOwnerId !== currentUserIdRef.current)) return;
       projectGenerationRef.current += 1;
       pendingCloudLinkRef.current = null;
       if (options?.cloudProjectId && options.activeCloudProjectOwnerId) {
@@ -2866,17 +2921,50 @@ function App() {
     completedProjectSessionKeyRef.current = null;
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const currentUserId = user?.id ?? null;
     const previousUserId = previousUserIdRef.current;
-    const didLogout = Boolean(previousUserId && !currentUserId);
-    const didLogin = Boolean(!previousUserId && currentUserId);
+    const { didLogout, didLogin, didSwitchUser } = getAuthTransition(previousUserId, currentUserId);
 
     previousUserIdRef.current = currentUserId;
 
-    if (didLogout) {
+    if (didLogout || didSwitchUser || (didLogin && !activeClassroom && !viewingPublishedProjectId && !projectHasValidActiveScene(project))) {
+      if (activeDraftOwnerRef.current === previousUserId && !activeClassroom &&
+        (!viewingPublishedProjectId || viewingPublishedProjectOwnerId === previousUserId)) {
+        saveLocalDraft(projectRef.current, previousUserId);
+      }
       resetAppForLoggedOutStart();
+      activeDraftOwnerRef.current = currentUserId;
+      const nextDraft = loadLocalDraft(currentUserId);
+      if (nextDraft.restored) {
+        setProject(nextDraft.project);
+        setSaveState('restored');
+        const hasScene = projectHasValidActiveScene(nextDraft.project);
+        setShowCreationOnboarding(!hasScene);
+        setAppMode(!currentUserId && hasScene ? 'preview' : 'edit');
+        setIsContextPanelOpen(Boolean(currentUserId && hasScene));
+        const link = currentUserId ? readCloudProjectLink(currentUserId, nextDraft.project.id) : null;
+        if (link?.confirmed) {
+          activeCloudLinkRef.current = link;
+          setCloudProjectId(link.cloudProjectId);
+          setActiveCloudProjectOwnerId(link.userId);
+          setActiveAnalyticsProjectId(link.cloudProjectId);
+          setActiveAnalyticsProjectOwnerId(link.userId);
+          setActiveAnalyticsProjectSource('owned');
+        } else if (link) pendingCloudLinkRef.current = link;
+      }
+      if (didSwitchUser) setNoticeMessage('Account changed. Open one of your saved projects to continue.');
       return;
+    }
+
+    if (didLogin) {
+      projectGenerationRef.current += 1;
+      if (!activeClassroom && !viewingPublishedProjectId) {
+        saveLocalDraft(projectRef.current, null);
+        const copy = copyGuestDraftToUser(projectRef.current, currentUserId!);
+        setProject(copy);
+      }
+      activeDraftOwnerRef.current = currentUserId;
     }
 
     if (
@@ -2917,7 +3005,7 @@ function App() {
         setActiveAnalyticsProjectSource(null);
       }
     }
-  }, [activeClassroom, appMode, project, resetAppForLoggedOutStart, user?.id, viewingPublishedProjectId]);
+  }, [activeClassroom, appMode, project, resetAppForLoggedOutStart, setProject, user?.id, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
 
   const saveCurrentProject = useCallback(async (
     saveCopy = false,
@@ -2966,6 +3054,8 @@ function App() {
     }
 
     const ownerId = user.id;
+    const operation = captureProjectOperation();
+    if (operation.userId !== ownerId) return false;
     const generation = projectGenerationRef.current;
     const currentLink = activeCloudLinkRef.current;
     const existingProjectId = !saveCopy && currentLink?.confirmed &&
@@ -2985,7 +3075,7 @@ function App() {
     setCloudSaveStatus('saving');
     setCloudSaveError(null);
     setImportError(null);
-    if (!saveCopy) saveLocalDraft(baseSnapshot);
+    if (!saveCopy) saveLocalDraft(baseSnapshot, ownerId);
 
     let completedInCurrentProject = false;
     try {
@@ -3010,10 +3100,11 @@ function App() {
         project: saveCopy ? prepareCommunityProjectCopy(snapshot) : snapshot,
         existingProjectId,
         newProjectId: pendingLink?.cloudProjectId,
-        expectedUpdatedAt: staged?.expectedUpdatedAt
+        expectedUpdatedAt: staged?.expectedUpdatedAt,
+        isCurrent: () => projectOperationIsCurrent(operation)
       });
 
-      if (currentUserIdRef.current !== ownerId || projectGenerationRef.current !== generation) {
+      if (!projectOperationIsCurrent(operation) || savedProject.user_id !== ownerId) {
         return false;
       }
       completedInCurrentProject = true;
@@ -3054,7 +3145,7 @@ function App() {
 
       if (staged && !hasNewerChanges) setProject(savedProject.project_data);
 
-      saveLocalDraft(projectRef.current);
+      saveLocalDraft(projectRef.current, ownerId);
       if (hasNewerChanges) {
         const message = 'New changes were made while saving. Your edits are still here; save again to include them.';
         setCloudSaveError(message);
@@ -3086,8 +3177,10 @@ function App() {
     activeCloudProjectOwnerId,
     applyLoadedProject,
     canEditCurrentProject,
+    captureProjectOperation,
     cloudProjectId,
     isViewingOtherUsersPublishedProject,
+    projectOperationIsCurrent,
     setProject,
     showTemporaryNotice,
     upsertCloudProjectInState,
@@ -3109,6 +3202,8 @@ function App() {
       }
 
       const requestId = ++cloudProjectsRequestIdRef.current;
+      const operation = captureProjectOperation();
+      if (operation.userId !== user.id) return;
       setCloudProjectsError(null);
       setCloudProjectsStatus('loading');
 
@@ -3117,7 +3212,7 @@ function App() {
           userId: user.id,
           projectId
         });
-        if (requestId !== cloudProjectsRequestIdRef.current) {
+        if (requestId !== cloudProjectsRequestIdRef.current || !projectOperationIsCurrent(operation) || cloudProject.user_id !== operation.userId) {
           return;
         }
         applyLoadedProject(cloudProject.project_data, {
@@ -3133,25 +3228,28 @@ function App() {
         setIsMyProjectsModalOpen(false);
         setIsExploreOpen(false);
       } catch (error) {
-        if (requestId !== cloudProjectsRequestIdRef.current) {
+        if (requestId !== cloudProjectsRequestIdRef.current || !projectOperationIsCurrent(operation)) {
           return;
         }
         setCloudProjectsStatus('error');
         setCloudProjectsError(getFriendlyCloudProjectErrorMessage(error));
       }
     },
-    [applyLoadedProject, upsertCloudProjectInState, user?.id]
+    [applyLoadedProject, captureProjectOperation, projectOperationIsCurrent, upsertCloudProjectInState, user?.id]
   );
 
   const handleOpenPublishedProject = useCallback(
     async (publishedProject: CloudProjectWithProfile) => {
+      const operation = captureProjectOperation();
       handleCloseAnalyticsDashboard();
       setPublishedProjectsError(null);
       setPublishedProjectsLoading(true);
 
       try {
         const fullPublishedProject = await loadPublishedProjectById(publishedProject.id);
-        const isOwner = Boolean(user?.id && user.id === fullPublishedProject.user_id);
+        if (!projectOperationIsCurrent(operation)) return;
+        setPublishedProjectsLoading(false);
+        const isOwner = Boolean(operation.userId && operation.userId === fullPublishedProject.user_id);
 
         if (isOwner) {
           upsertCloudProjectInState(fullPublishedProject);
@@ -3190,6 +3288,7 @@ function App() {
         setIsExploreOpen(false);
         setIsMyProjectsModalOpen(false);
       } catch (error) {
+        if (!projectOperationIsCurrent(operation)) return;
         console.error('[explore] failed to open published project', {
           projectId: publishedProject.id,
           message: getErrorMessageLike(error),
@@ -3199,10 +3298,10 @@ function App() {
         });
         setPublishedProjectsError(getFriendlyExploreErrorMessage(error));
       } finally {
-        setPublishedProjectsLoading(false);
+        if (projectOperationIsCurrent(operation)) setPublishedProjectsLoading(false);
       }
     },
-    [applyLoadedProject, handleCloseAnalyticsDashboard, upsertCloudProjectInState, user?.id]
+    [applyLoadedProject, captureProjectOperation, handleCloseAnalyticsDashboard, projectOperationIsCurrent, upsertCloudProjectInState, user?.id]
   );
 
   useEffect(() => {
@@ -3213,13 +3312,14 @@ function App() {
 
     hasResolvedInitialClassroomRouteRef.current = true;
     let cancelled = false;
+    const operation = captureProjectOperation();
 
     const loadInitialClassroomRoute = async () => {
       try {
         console.info('[classrooms] loading classroom route', { shareSlug: classroomSlug });
         const classroomResult = await loadClassroomProjectBySlug(classroomSlug);
 
-        if (cancelled) {
+        if (cancelled || !projectOperationIsCurrent(operation)) {
           return;
         }
 
@@ -3264,7 +3364,7 @@ function App() {
         setIsMyProjectsModalOpen(false);
         setClassroomManagerProject(null);
       } catch (error) {
-        if (cancelled) {
+        if (cancelled || !projectOperationIsCurrent(operation)) {
           return;
         }
 
@@ -3297,7 +3397,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [applyLoadedProject]);
+  }, [applyLoadedProject, captureProjectOperation, projectOperationIsCurrent]);
 
   const handleDeleteCloudProject = useCallback(
     async (projectId: string) => {
@@ -3315,6 +3415,9 @@ function App() {
         return;
       }
 
+      const operation = captureProjectOperation();
+      if (operation.userId !== user.id) return;
+
       setCloudProjectsError(null);
 
       try {
@@ -3322,6 +3425,7 @@ function App() {
           userId: user.id,
           projectId
         });
+        if (!projectOperationIsCurrent(operation)) return;
         setCloudProjects((currentProjects) => currentProjects.filter((entry) => entry.id !== projectId));
 
         if (analyticsProject?.id === projectId) {
@@ -3352,7 +3456,7 @@ function App() {
 
         showTemporaryNotice('Cloud project deleted');
       } catch (error) {
-        setCloudProjectsError(getFriendlyCloudProjectErrorMessage(error));
+        if (projectOperationIsCurrent(operation)) setCloudProjectsError(getFriendlyCloudProjectErrorMessage(error));
       }
     },
     [
@@ -3360,9 +3464,11 @@ function App() {
       classroomManagerProject?.id,
       cloudProjectId,
       cloudProjects,
+      captureProjectOperation,
       handleCloseClassroomManager,
       handleCloseAnalyticsDashboard,
       isExploreOpen,
+      projectOperationIsCurrent,
       refreshPublishedProjects,
       showTemporaryNotice,
       user?.id
@@ -3375,6 +3481,9 @@ function App() {
         return;
       }
 
+      const operation = captureProjectOperation();
+      if (operation.userId !== user.id) return;
+
       setCloudProjectsError(null);
 
       try {
@@ -3383,6 +3492,8 @@ function App() {
           projectId,
           status
         });
+
+        if (!projectOperationIsCurrent(operation) || updatedProject.user_id !== operation.userId) return;
 
         upsertCloudProjectInState(updatedProject);
 
@@ -3397,10 +3508,10 @@ function App() {
           void refreshPublishedProjects();
         }
       } catch (error) {
-        setCloudProjectsError(getFriendlyCloudProjectErrorMessage(error));
+        if (projectOperationIsCurrent(operation)) setCloudProjectsError(getFriendlyCloudProjectErrorMessage(error));
       }
     },
-    [isExploreOpen, refreshPublishedProjects, showTemporaryNotice, upsertCloudProjectInState, user?.id]
+    [captureProjectOperation, isExploreOpen, projectOperationIsCurrent, refreshPublishedProjects, showTemporaryNotice, upsertCloudProjectInState, user?.id]
   );
 
   const handleCreateProjectFromUpload = useCallback(
@@ -3409,7 +3520,10 @@ function App() {
         throw new Error('Sign in to create a saved project.');
       }
 
+      const operation = captureProjectOperation();
+      if (operation.userId !== user.id) return;
       const imageResult = await imageFileToDataUrl(file);
+      if (!projectOperationIsCurrent(operation)) return;
       if (!imageResult.ok) {
         throw new Error(imageResult.error || 'Could not create the project from that image.');
       }
@@ -3423,8 +3537,11 @@ function App() {
         const savedProject = await saveProjectToCloud({
           userId: user.id,
           project: nextProject,
-          status: 'draft'
+          status: 'draft',
+          isCurrent: () => projectOperationIsCurrent(operation)
         });
+
+        if (!projectOperationIsCurrent(operation) || savedProject.user_id !== operation.userId) return;
 
         upsertCloudProjectInState(savedProject);
         setIsMyProjectsModalOpen(false);
@@ -3440,11 +3557,12 @@ function App() {
         setActiveCloudProjectOwnerId(savedProject.user_id);
         showTemporaryNotice('New draft project created from upload');
       } catch (error) {
+        if (!projectOperationIsCurrent(operation)) return;
         console.error('[cloud-projects] could not create project from upload', error);
         throw new Error('Could not create the project from that image.');
       }
     },
-    [applyLoadedProject, showTemporaryNotice, upsertCloudProjectInState, user?.id]
+    [applyLoadedProject, captureProjectOperation, projectOperationIsCurrent, showTemporaryNotice, upsertCloudProjectInState, user?.id]
   );
 
   const handleCreateProjectFromPrompt = useCallback(
@@ -3459,8 +3577,12 @@ function App() {
         throw new Error('Please enter a scene description first.');
       }
 
+      const operation = captureProjectOperation();
+      if (operation.userId !== user.id) return;
+
       try {
         const result = await requestGenerated360Scene(trimmedPrompt);
+        if (!projectOperationIsCurrent(operation)) return;
         const nextProject = buildFreshProjectFromPanorama({
           panoramaUrl: result.imageDataUrl,
           projectName: deriveProjectNameFromPrompt(trimmedPrompt),
@@ -3470,8 +3592,11 @@ function App() {
         const savedProject = await saveProjectToCloud({
           userId: user.id,
           project: nextProject,
-          status: 'draft'
+          status: 'draft',
+          isCurrent: () => projectOperationIsCurrent(operation)
         });
+
+        if (!projectOperationIsCurrent(operation) || savedProject.user_id !== operation.userId) return;
 
         upsertCloudProjectInState(savedProject);
         setIsMyProjectsModalOpen(false);
@@ -3487,11 +3612,12 @@ function App() {
         setActiveCloudProjectOwnerId(savedProject.user_id);
         showTemporaryNotice('New AI-generated draft project created');
       } catch (error) {
+        if (!projectOperationIsCurrent(operation)) return;
         console.error('[cloud-projects] could not create project from generation', error);
         throw new Error('Could not generate a new project right now. Try again shortly.');
       }
     },
-    [applyLoadedProject, showTemporaryNotice, upsertCloudProjectInState, user?.id]
+    [applyLoadedProject, captureProjectOperation, projectOperationIsCurrent, showTemporaryNotice, upsertCloudProjectInState, user?.id]
   );
 
   const handleImportFileSelection = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -3502,11 +3628,13 @@ function App() {
       return;
     }
 
+    const operation = captureProjectOperation();
     try {
       const importedProject = await importProjectFromFile(file);
+      if (!projectOperationIsCurrent(operation)) return;
       applyLoadedProject(importedProject, { cloudProjectId: null, notice: null });
     } catch (error) {
-      setImportError(error instanceof Error ? error.message : 'Import failed due to an unknown error.');
+      if (projectOperationIsCurrent(operation)) setImportError(error instanceof Error ? error.message : 'Import failed due to an unknown error.');
     }
   };
 
@@ -3518,7 +3646,7 @@ function App() {
       return;
     }
 
-    clearLocalDraft();
+    clearLocalDraft(user?.id ?? null);
     applyLoadedProject(createDefaultProject(), {
       cloudProjectId: null,
       activeCloudProjectOwnerId: null,
@@ -3600,7 +3728,10 @@ function App() {
       return;
     }
 
+    const operation = captureProjectOperation(true);
+    if (operation.userId !== user.id) return;
     const result = await imageFileToDataUrl(file);
+    if (!projectOperationIsCurrent(operation)) return;
     if (!result.ok) {
       setImportError(result.error);
       return;
@@ -3612,12 +3743,14 @@ function App() {
   };
 
   const handleGenerateSceneFromPrompt = async (prompt: string) => {
+    const operation = captureProjectOperation(true);
     const targetSceneId = project.activeSceneId;
     console.info('[generate-360-scene] applying generated scene to active scene', {
       targetSceneId
     });
     const trimmedPrompt = prompt.trim();
     const result = await requestGenerated360Scene(trimmedPrompt);
+    if (!projectOperationIsCurrent(operation)) throw new Error('The account or scene changed. Start again.');
 
     setImportError(null);
     setImagePreviewBroken(false);
@@ -3661,7 +3794,7 @@ function App() {
     const generation = projectGenerationRef.current;
     const stillCurrent = () => {
       const scene = projectRef.current.scenes.find((item) => item.id === sourceScene.id);
-      return currentUserIdRef.current === ownerId && projectGenerationRef.current === generation &&
+      return getCurrentUserId() === ownerId && currentUserIdRef.current === ownerId && projectGenerationRef.current === generation &&
         projectRef.current.activeSceneId === sourceScene.id && scene?.panoramaUrl === sourceScene.panoramaUrl &&
         scene.currentRevisionId === sourceScene.currentRevisionId;
     };
@@ -3686,13 +3819,15 @@ function App() {
   ) => {
     const ownerId = user?.id;
     const generation = projectGenerationRef.current;
+    const sourceProjectId = projectRef.current.id;
     if (!ownerId || !canEditCurrentProject || cloudSaveInFlightRef.current) {
       throw new Error('You must be signed in and editing your own project.');
     }
     const isStillCurrent = () => {
       const current = projectRef.current.scenes.find((scene) => scene.id === sourceScene.id);
-      return currentUserIdRef.current === ownerId && projectGenerationRef.current === generation &&
-        projectRef.current.activeSceneId === sourceScene.id && current?.panoramaUrl === sourceScene.panoramaUrl &&
+      return getCurrentUserId() === ownerId && currentUserIdRef.current === ownerId && projectGenerationRef.current === generation &&
+        projectRef.current.id === sourceProjectId && projectRef.current.activeSceneId === sourceScene.id &&
+        current?.panoramaUrl === sourceScene.panoramaUrl &&
         current.currentRevisionId === sourceScene.currentRevisionId;
     };
     if (!isStillCurrent()) throw new Error('The scene changed. Generate a new preview before accepting.');
@@ -3705,7 +3840,8 @@ function App() {
       parentReference = await storeSceneRevisionImage(
         parentReference === ACTIVE_PANORAMA_REFERENCE ? sourceScene.panoramaUrl : parentReference,
         ownerId,
-        parent.id
+        parent.id,
+        isStillCurrent
       );
       if (!isStillCurrent()) throw new Error('The scene changed. Generate a new preview before accepting.');
     }
@@ -3719,10 +3855,12 @@ function App() {
       createdAt: new Date().toISOString(),
       aiGenerated: true
     };
-    revision.imageUrl = await storeSceneRevisionImage(preview.imageDataUrl, ownerId, revision.id);
+    revision.imageUrl = await storeSceneRevisionImage(preview.imageDataUrl, ownerId, revision.id, isStillCurrent);
     if (!isStillCurrent()) throw new Error('The scene changed. Generate a new preview before accepting.');
     if (improvement) {
-      const maskUrl = await storeSceneRevisionImage(await improveMaskToDataUrl(improvement.selection.mask), ownerId, `${revision.id}-mask`);
+      const maskData = await improveMaskToDataUrl(improvement.selection.mask);
+      if (!isStillCurrent()) throw new Error('The scene changed. Select the area again.');
+      const maskUrl = await storeSceneRevisionImage(maskData, ownerId, `${revision.id}-mask`, isStillCurrent);
       if (!isStillCurrent()) throw new Error('The scene changed. Select the area again.');
       revision.selection = {
         type: 'mask', maskUrl, width: improvement.selection.width, height: improvement.selection.height,
@@ -3768,6 +3906,11 @@ function App() {
       if (!await saveCurrentProject(false, { base: baseProject, project: updatedProject, expectedUpdatedAt: improvement.expectedUpdatedAt })) {
         throw new Error('Could not save the revision. The project may have changed; reload it before retrying.');
       }
+      if (getCurrentUserId() !== ownerId || currentUserIdRef.current !== ownerId ||
+        projectGenerationRef.current !== generation || projectRef.current.id !== sourceProjectId ||
+        projectRef.current.activeSceneId !== sourceScene.id) {
+        throw new Error('The scene changed. Select the area again.');
+      }
     } else {
       setProject(updatedProject);
     }
@@ -3802,7 +3945,10 @@ function App() {
       return;
     }
 
+    const operation = captureProjectOperation();
+    if (operation.userId !== user.id) return;
     const result = await imageFileToDataUrl(file);
+    if (!projectOperationIsCurrent(operation)) return;
     if (!result.ok) {
       setImportError(result.error);
       return;
@@ -3841,7 +3987,9 @@ function App() {
   };
 
   const handleOnboardingUploadScene = async (file: File) => {
+    const operation = captureProjectOperation(true);
     const result = await imageFileToDataUrl(file);
+    if (!projectOperationIsCurrent(operation)) throw new Error('The account or scene changed. Start again.');
     if (!result.ok) {
       throw new Error(result.error || 'Could not load that 360 image right now.');
     }
@@ -3878,7 +4026,10 @@ function App() {
   };
 
   const handleUploadHotspotImage = async (hotspotId: string, file: File) => {
+    const operation = captureProjectOperation(true);
     const result = await imageFileToDataUrl(file);
+    if (!projectOperationIsCurrent(operation) || !projectRef.current.scenes.find((scene) =>
+      scene.id === operation.sceneId && scene.hotspots.some((hotspot) => hotspot.id === hotspotId))) return;
     if (!result.ok) {
       setImportError(result.error);
       return;
@@ -5040,4 +5191,10 @@ function App() {
   );
 }
 
-export default App;
+function AuthResolvedApp() {
+  const { loading } = useAuth();
+  if (loading) return <main className="password-callback-page"><p className="auth-modal-copy" role="status">Checking session...</p></main>;
+  return <App />;
+}
+
+export default AuthResolvedApp;

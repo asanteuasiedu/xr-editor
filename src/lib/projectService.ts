@@ -20,6 +20,7 @@ type SaveProjectToCloudParams = {
   newProjectId?: string;
   expectedUpdatedAt?: string;
   status?: 'draft' | 'published';
+  isCurrent?: () => boolean;
 };
 
 type UpdateCloudProjectStatusParams = {
@@ -211,13 +212,13 @@ function mapCreatorProfileRow(row: PublicCreatorProfileRow): CloudProjectCreator
   };
 }
 
-async function externalizeInlineRevisionImages(project: Project, userId: string): Promise<Project> {
+async function externalizeInlineRevisionImages(project: Project, userId: string, isCurrent?: () => boolean): Promise<Project> {
   const scenes = await Promise.all(project.scenes.map(async (scene) => {
     if (!scene.imageRevisions?.some((revision) => revision.imageUrl.startsWith('data:image/'))) return scene;
     const imageRevisions = await Promise.all(scene.imageRevisions.map(async (revision) => ({
       ...revision,
       imageUrl: revision.imageUrl.startsWith('data:image/')
-        ? await storeSceneRevisionImage(revision.imageUrl, userId, revision.id)
+        ? await storeSceneRevisionImage(revision.imageUrl, userId, revision.id, isCurrent)
         : revision.imageUrl
     })));
     return { ...scene, imageRevisions };
@@ -231,10 +232,13 @@ export async function saveProjectToCloud({
   existingProjectId,
   newProjectId,
   expectedUpdatedAt,
-  status
+  status,
+  isCurrent
 }: SaveProjectToCloudParams): Promise<CloudProject> {
   const client = requireSupabaseClient();
-  const storedProject = await externalizeInlineRevisionImages(project, userId);
+  if (isCurrent && !isCurrent()) throw new Error('The account or project changed before saving.');
+  const storedProject = await externalizeInlineRevisionImages(project, userId, isCurrent);
+  if (isCurrent && !isCurrent()) throw new Error('The account or project changed before saving.');
   const payload: {
     user_id: string;
     title: string;
@@ -262,6 +266,7 @@ export async function saveProjectToCloud({
       .eq('user_id', userId);
     if (expectedUpdatedAt) update = update.eq('updated_at', expectedUpdatedAt);
     const { data, error, status: responseStatus } = await update.select('*').single();
+    if (isCurrent && !isCurrent()) throw new Error('The account or project changed while saving.');
 
     if (error) {
       logProjectRequestError('update', error, responseStatus, project);
@@ -281,9 +286,11 @@ export async function saveProjectToCloud({
     .select('*')
     .single();
 
+  if (isCurrent && !isCurrent()) throw new Error('The account or project changed while saving.');
+
   if (error) {
     if (newProjectId && error.code === '23505') {
-      return saveProjectToCloud({ userId, project, existingProjectId: newProjectId });
+      return saveProjectToCloud({ userId, project, existingProjectId: newProjectId, status, isCurrent });
     }
     logProjectRequestError('insert', error, responseStatus, project);
     throw projectRequestError(error, responseStatus);

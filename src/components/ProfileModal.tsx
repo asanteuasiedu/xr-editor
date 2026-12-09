@@ -1,20 +1,25 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { CloseIcon } from './icons';
+import PasswordForm from './PasswordForm';
 
 function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
-  const { user, profile, profileLoading, updateProfile, refreshProfile, isConfigured } = useAuth();
+  const { user, profile, profileLoading, updateProfile, refreshProfile, changePassword, requestPasswordReset, isConfigured } = useAuth();
   const [displayName, setDisplayName] = useState('');
   const [organization, setOrganization] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [bio, setBio] = useState('');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [message, setMessage] = useState<string | null>(null);
+  const [recoveryStatus, setRecoveryStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setStatus('idle');
       setMessage(null);
+      setRecoveryStatus('idle');
+      setRecoveryMessage(null);
       return;
     }
 
@@ -219,6 +224,29 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
             </button>
           </div>
         </form>
+        <details className="profile-password-section">
+          <summary>Set or change password</summary>
+          <p className="auth-modal-copy">Invited users can set a password here. Changing it may require signing in again on other devices.</p>
+          <PasswordForm key={user.id} includeCurrentPassword onUpdate={changePassword}
+            successMessage="Your password has been updated." />
+          <p className="auth-modal-copy">If your account requires verification, request a recovery link instead. Opening it in another tab will not switch this editor to another account, but you may need to sign in again.</p>
+          <button type="button" className="ui-button ui-button-secondary" disabled={!user.email || recoveryStatus === 'loading' || recoveryStatus === 'success'}
+            onClick={async () => {
+              if (!user.email) return;
+              setRecoveryStatus('loading');
+              setRecoveryMessage(null);
+              try {
+                await requestPasswordReset(user.email);
+                setRecoveryStatus('success');
+                setRecoveryMessage('If an account exists for this email, you will receive a password link.');
+              } catch (error) {
+                setRecoveryStatus('error');
+                setRecoveryMessage(error instanceof Error ? error.message : 'Unable to request a password link right now.');
+              }
+            }}>{recoveryStatus === 'loading' ? 'Sending...' : 'Send recovery link'}</button>
+          {recoveryMessage ? <p className={`auth-modal-status ${recoveryStatus === 'error' ? 'auth-modal-status-error' : 'auth-modal-status-success'}`}
+            role={recoveryStatus === 'error' ? 'alert' : 'status'} aria-live="polite">{recoveryMessage}</p> : null}
+        </details>
       </div>
     </div>
   );

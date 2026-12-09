@@ -7,6 +7,10 @@
   },
   "rewrites": [
     {
+      "source": "/auth/set-password",
+      "destination": "/"
+    },
+    {
       "source": "/classroom/:shareSlug",
       "destination": "/"
     }
