@@ -100,7 +100,25 @@ Local-first XR editor prototype built with Vite + React + TypeScript.
   - `thumbnail_url`
   - `created_at`
   - `updated_at`
-- `thumbnail_url` is currently derived from the active scene panorama when a project is saved. If that panorama is a data URL, the preview will also be stored inline for now. Moving preview assets into storage can happen later if payload size becomes a concern.
+- On an explicit save, embedded panoramas, image-zone media, and revision images are uploaded to the private `scene-revisions` bucket under the owner's ID and cloud project ID. The database stores durable references, not signed URLs or inline copies. Existing projects remain unchanged until saved. Small catalog/external thumbnail URLs are retained; file-backed panoramas use a placeholder in project grids until a dedicated thumbnail is available.
+- In staging, verify the private bucket and owner policies from `create_scene_revision_storage.sql`, then review and apply `allow_shared_project_media.sql` and `create_classroom_access_support.sql`. The public Storage policy permits only authenticated-object reads of media actually referenced by a published project; it does not allow listing or classroom-header authorization. Confirm the project's Storage version supports `storage.allow_any_operation(text[])`.
+- Classroom links use server-backed, rate-limited project loading and five-minute signed media URLs. Configure `SUPABASE_URL` and the privileged `SUPABASE_SERVICE_ROLE_KEY` **only in the server environment**, never as `VITE_*` variables. The server checks the active slug, owner, project status, and exact referenced media before signing. It rechecks sharing after signing; already issued URLs remain usable until expiry. The database rate limiter hashes client IPs and is available only to `service_role`.
+- Once the new server routes and frontend are deployed and verified in staging, apply `harden_classroom_media_access.sql` to remove public classroom enumeration and direct access to the legacy loader RPC while preserving classroom analytics. Older open app tabs must reload after this final step. Existing classroom links still work; newly created slugs have 128 bits of randomness. Do not apply these migrations or change production settings without review and an end-to-end access test.
+- The server relies on Vercel's forwarded client IP for the shared rate limiter. Verify trusted-proxy settings and consider a Vercel WAF rule for distributed abuse. The rate limit is shared by users behind the same IP, and legacy classroom project snapshots are loaded in bounded chunks (maximum 128 Mi characters).
+- Existing classroom links created before this hardening have only six random characters, usually hexadecimal, and some may have used a non-cryptographic fallback. They are still supported, but per-IP limiting cannot stop distributed guessing. Owners should coordinate replacement of sensitive legacy links after rollout; this code does not rotate or deactivate them automatically. Existing signed URLs remain valid for up to five minutes after a link is disabled.
+- In staging, audit all existing policies and grants before rollout; permissive policies are combined with OR. For example:
+  ```sql
+  select to_regprocedure('storage.allow_any_operation(text[])');
+  select policyname, roles, cmd, qual, with_check
+  from pg_policies
+  where schemaname = 'storage' and tablename = 'objects';
+  select policyname, roles, cmd, qual, with_check
+  from pg_policies
+  where schemaname = 'public' and tablename in ('project_classrooms', 'project_analytics_events');
+  ```
+- Images above 6 MiB use Supabase's resumable upload protocol. Interrupted uploads can be retried from the same browser tab; uploaded, unreferenced objects can remain after a failed save and must not be deleted automatically while a retry is possible. The Storage size limit must accommodate the uploaded images.
+- Opening a cloud project resolves its active images from private storage. Export resolves revision images and masks as well, so the resulting JSON remains portable. Keep a local backup before testing legacy projects; storage, network, or quota failures do not replace the in-memory images.
+- Development save diagnostics report database payload bytes and media/database timings without logging image data. A database timeout can also result from server limits, permissions, or networking; inspect the error code and timing before changing settings.
 - `Published` controls whether a project appears in the public Explore feed. Creators can also share a specific project privately through classroom links, even if it is not globally published.
 - Row Level Security is enabled. The SQL adds policies so authenticated users can only:
   - select their own projects
@@ -125,6 +143,31 @@ Local-first XR editor prototype built with Vite + React + TypeScript.
   7. Sign up or log in through the app.
   8. Use **Save to Account** from the Project panel, or create a new draft from the **Profile** grid via **Upload** or **Generate**.
   9. Open **Profile** from the auth controls to confirm the project is stored in the experience grid.
+
+### Cloud Media Staging And Rollback
+
+These steps are for an isolated staging project and a coordinated production change window. Do not run them against production without a separate review and approval.
+
+1. Record the current application version, database migration state, policy definitions, function definitions/owners/grants, schema grants, and Storage configuration. Take and verify database and Storage backups. Check the `scene-revisions` bucket is private; the owner Storage policies, project/classroom `updated_at` triggers, analytics columns, status constraint, and existing project/classroom indexes must already exist. Audit **all** applicable policies, including ones not in this repository: permissive RLS policies are ORed, and unexpected policies or grants can bypass intended checks. Confirm creating the project-owner index will not cause an unacceptable lock.
+2. Confirm `udeesa_media_private` is not in PostgREST's exposed schemas or an untrusted user's writable schema. The policy roles need schema `USAGE` and the two specific helper `EXECUTE` grants, not schema `CREATE`. Only `service_role` should execute `public.consume_classroom_access_rate_limit(text)`. Check the installed Storage service supports `storage.allow_any_operation(text[])` and the operation names used here.
+3. On staging, apply `allow_shared_project_media.sql`, then `create_classroom_access_support.sql`. These assume the earlier project, private Storage bucket, classroom, analytics, published-project, and classroom-analytics migrations are already present. Do not blindly reapply older classroom migrations: they can restore the public classroom policy and legacy loader grants.
+4. In the separately approved staging deployment, configure the service-role credential only in the server environment and deploy the media-aware frontend together with `/api/classroom-project` and `/api/classroom-media`. Verify those routes work. The legacy public classroom policy/RPC remain a temporary exposure until the next step, so keep staging restricted and minimize the transition window.
+5. Apply `harden_classroom_media_access.sql` in staging. It removes that public classroom access and the obsolete broad analytics insert policy, and adds a restrictive classroom-context policy across the remaining insert policies. Old open browser tabs must reload; older clients that do not include classroom ID and slug may lose classroom analytics. Do not rerun the old migrations afterward.
+6. From a privileged staging database connection that can `SET ROLE`, run the rollback-only fixture suite below. The connection must be to an **isolated staging database**, not a student database. It creates synthetic Auth, project, classroom, object-metadata, and analytics fixtures inside one transaction and rolls them back; an unexpected pre-existing fixture ID aborts the run. Use a local PostgreSQL service definition rather than putting credentials in the command:
+
+   ```sh
+   PGOPTIONS='-c udeesa.allow_cloud_media_tests=true' psql 'service=udeesa-staging' \
+     -v ON_ERROR_STOP=1 -f supabase/tests/cloud_media_security.sql
+   ```
+
+7. Independently exercise the actual staging API and Storage service: owner save/reopen and export/import, another account's private denial, anonymous published read, list/sign denial, active/invalid/disabled and legacy classroom links, classroom analytics, and fresh-browser loading. Test all four serialized media fields and both object path formats. Confirm existing signed URLs remain valid only until their five-minute expiry. SQL fixtures alone do not test Vercel routes or Storage HTTP behavior.
+8. Load-test the rate limiter and proxy configuration before production: it prefers Vercel's `x-vercel-forwarded-for` and falls back to `x-forwarded-for`; both must be supplied/overwritten by a trusted Vercel/proxy configuration. Missing or invalid IPs fail closed. All viewers sharing a public IP share **1,800 requests per five-minute fixed window**, including project chunks and media-signing requests. A burst of 53 viewers using more than about 34 requests each can exhaust that budget; fixed windows and per-IP limits do not prevent distributed guessing. Test realistic classroom concurrency, consider edge/WAF protection, and replace sensitive short legacy links through a separately coordinated process.
+
+The Vercel limiter does **not** cover direct Supabase analytics inserts. If classroom and project IDs are known, success versus RLS denial can reveal whether a guessed slug is valid. Treat sensitive legacy six-character classroom links as unsafe until owners coordinate their replacement and the direct analytics path has appropriate Supabase-side abuse controls or is moved behind a rate-limited server. A Vercel-only WAF rule cannot protect the direct Supabase endpoint.
+
+For a database-aware rollback, first stop and assess live traffic. Prefer restoring a tested media-aware application version that retains the new classroom routes and Storage-reference resolver; leave the bucket, files, project data, server credential, rate-limit RPC/table, private helpers, and policies intact. An older editor may neither resolve Storage references nor call the now-revoked classroom RPC, so reverting only Vercel code is not a safe rollback. Old tabs may need a reload.
+
+If database policy rollback is unavoidable, restore the **captured pre-change definitions and grants** in a coordinated maintenance window, in dependency order, and retest all owner/public/classroom cases before reopening traffic. Removing the public media policy before providing an equivalent one breaks published Storage-backed projects. Restoring the former anonymous classroom policy or RPC reopens link enumeration/direct access and must not be done without an explicitly approved compensating control that also protects direct Supabase access. Do not drop the private bucket, stored media, rate-limit table, or project references as part of rollback. Assess old-client compatibility and analytics-policy effects separately; forward-fixing the media-aware release may be safer.
 
 ## Explore
 - The top header now includes **Explore**, available to both guests and signed-in users.
@@ -237,9 +280,10 @@ order by ordinal_position;
 - Classroom links live in the Supabase `project_classrooms` table, and the SQL migrations are stored at:
   - [supabase/migrations/create_project_classrooms.sql](/Users/homecomputer/xr-editor/supabase/migrations/create_project_classrooms.sql)
   - [supabase/migrations/add_classroom_context_to_analytics.sql](/Users/homecomputer/xr-editor/supabase/migrations/add_classroom_context_to_analytics.sql)
-  - [supabase/migrations/fix_classroom_project_loader_rpc.sql](/Users/homecomputer/xr-editor/supabase/migrations/fix_classroom_project_loader_rpc.sql)
+  - [supabase/migrations/create_classroom_access_support.sql](/Users/homecomputer/xr-editor/supabase/migrations/create_classroom_access_support.sql)
+  - [supabase/migrations/harden_classroom_media_access.sql](/Users/homecomputer/xr-editor/supabase/migrations/harden_classroom_media_access.sql)
 - Creators can create named classroom or group links per project, copy the generated URL, deactivate links, and delete links from the classroom manager panel.
-- Classroom share URLs use the `/classroom/:shareSlug` path and resolve through a Supabase RPC that returns only the active classroom record and its linked project.
+- Classroom share URLs use the `/classroom/:shareSlug` path. Server routes validate the active link and its owner before returning project chunks or signing referenced media; the slug is sent in the POST body, not to Storage as a custom header.
 - [vercel.json](/Users/homecomputer/xr-editor/vercel.json) now rewrites `/classroom/:shareSlug` to the app shell so direct classroom-link opens work on Vercel without exposing the rest of the app as public edit routes.
 - Learners can open classroom links while logged out or logged in. Classroom experiences always open in **Present Mode**, never in authoring mode.
 - Analytics events created through classroom links are tagged with:
@@ -250,21 +294,14 @@ order by ordinal_position;
 - The project analytics dashboard now includes a **Classroom Comparison** section so creators can compare sessions, completion rate, average time, hotspot interactions, reflections, and top insight zone across groups.
 - General public Explore traffic is still grouped separately as `General / Explore`.
 - Classroom analytics remain owner-only for viewing. Public and guest learners can contribute events through active classroom links, but they cannot read analytics or manage classroom links.
-- To apply the classroom SQL in Supabase:
-  1. Open the Supabase dashboard.
-  2. Open **SQL Editor**.
-  3. Paste the contents of `supabase/migrations/create_project_classrooms.sql` and run it.
-  4. Paste the contents of `supabase/migrations/add_classroom_context_to_analytics.sql` and run it.
-  5. Paste the contents of `supabase/migrations/fix_classroom_project_loader_rpc.sql` and run it if your database was created before the classroom loader RPC used the `classroom_slug` parameter.
-  6. Confirm the `project_classrooms` table exists, the RPC `get_classroom_project_by_slug` exists, and RLS is enabled.
-  7. Open a saved project from the signed-in profile panel, create one or more classroom links, and use those URLs to compare learner engagement by group.
+- For staging setup, use the migration and deployment order in **Cloud Projects** above. Verify the owner classroom policies, analytics insertion, server-only key, and private Storage access before disabling the legacy public RPC.
 - Troubleshooting classroom creation:
   1. Apply `supabase/migrations/create_project_classrooms.sql`.
   2. Confirm `public.project_classrooms` exists.
   3. Confirm you are logged in with the same Supabase user that owns the project.
   4. Confirm the project is already saved to your account.
   5. Confirm the classroom RLS policies and grants have been applied.
-  6. If creation still fails, open the browser console and check the `[classrooms]` error log for the exact Supabase `message`, `details`, `hint`, and `code`.
+  6. If creation still fails, check the sanitized `[classrooms]` error code without sharing classroom links or credentials.
 - Useful verification SQL:
   ```sql
   select id, user_id, title, status
@@ -318,10 +355,10 @@ order by ordinal_position;
 - Image generation now defaults to `gpt-image-2` and targets a true `2:1` equirectangular panorama request size when that model path supports it.
 - Initial generation stores the original prompt, latest prompt, image reference, actual generation model, timestamp, and initial revision on the scene. Older scenes remain compatible and gain a baseline revision when first regenerated.
 - Regenerate starts with the original prompt, allows edits, and previews a new panorama before Accept or Discard. Accept preserves Insight Zones and warns that their positions may need review. Back restores the parent revision without generating a new image; generating after Back creates a branch rather than deleting history.
-- Accepted revision images are stored as immutable, private Supabase Storage objects. Project JSON retains only the existing active panorama data URL plus revision references, rather than embedding every panorama. A prior image is preloaded for the owner before Back becomes available.
+- Accepted revision images are stored as immutable, private Supabase Storage objects. Cloud project JSON uses durable references for active panoramas and revisions; a prior image is preloaded for the owner before Back becomes available.
 - To enable revision acceptance, run `supabase/migrations/create_scene_revision_storage.sql` in the Supabase SQL Editor. It creates the private `scene-revisions` bucket with owner-only insert/read policies. If an existing bucket with that name is public, make it private before applying the migration. No service-role key is required in the browser.
 - If Storage is unavailable, the preview stays open and the active scene is unchanged. Previously saved projects and initial guest generation still work without the bucket. Revision objects are not automatically deleted when a project is deleted.
-- Published and classroom experiences continue using the active panorama as before; private revision images are only available to their owner. Saving another creator's experience as a copy starts a separate revision history from the copy's active image. Exported project JSON references private revision media and requires the owning account to restore earlier versions.
+- Published media and active classroom media are available through the restricted access paths described above. Saving another creator's experience as a copy starts a separate revision history. Project export resolves accessible private revision media into portable JSON.
 - The existing local draft still stores the active panorama in browser localStorage, which has size limits; very large images may exceed that browser quota.
 - Generated scenes are requested as seamless equirectangular 360 panoramas with exact `2:1` intent, high detail, no people, and no text, logos, or watermarks baked into the image.
 - Generated scenes now also pass through backend panorama normalization, seam scoring, and cautious seam-blending repair when needed before they are returned to the editor.

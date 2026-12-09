@@ -1,5 +1,6 @@
 import { authConfigurationError, supabase } from './supabaseClient';
-import type { CloudProject } from '../types/cloudProject';
+import { resolveProjectMedia } from './projectMedia';
+import { downloadProjectImage } from './projectMediaStorage';
 import type {
   ClassroomProjectLoadResult,
   CreateProjectClassroomInput,
@@ -17,26 +18,6 @@ type ClassroomRow = {
   is_active: boolean;
   created_at: string;
   updated_at: string;
-};
-
-type ClassroomProjectRpcRow = {
-  classroom_id: string;
-  owner_user_id: string;
-  classroom_name: string;
-  classroom_share_slug: string;
-  classroom_description: string | null;
-  classroom_is_active: boolean;
-  classroom_created_at: string;
-  classroom_updated_at: string;
-  project_id: string;
-  project_user_id: string;
-  project_title: string;
-  project_description: string | null;
-  project_data: unknown;
-  project_status: string | null;
-  project_thumbnail_url: string | null;
-  project_created_at: string;
-  project_updated_at: string;
 };
 
 type SupabaseErrorLike = {
@@ -77,45 +58,9 @@ function mapProjectClassroom(row: ClassroomRow): ProjectClassroom {
   };
 }
 
-function mapCloudProjectFromRpcRow(row: ClassroomProjectRpcRow): CloudProject {
-  const validated = validateProjectData(row.project_data);
-  if (!validated.ok) {
-    throw new Error(`Stored classroom project data is invalid: ${validated.error}`);
-  }
-
-  return {
-    id: row.project_id,
-    user_id: row.project_user_id,
-    title: row.project_title,
-    description: row.project_description,
-    project_data: validated.value,
-    status: row.project_status === 'published' ? 'published' : 'draft',
-    thumbnail_url: row.project_thumbnail_url,
-    created_at: row.project_created_at,
-    updated_at: row.project_updated_at
-  };
-}
-
-function mapProjectClassroomFromRpcRow(row: ClassroomProjectRpcRow): ProjectClassroom {
-  return {
-    id: row.classroom_id,
-    project_id: row.project_id,
-    owner_user_id: row.owner_user_id,
-    name: row.classroom_name,
-    share_slug: row.classroom_share_slug,
-    description: row.classroom_description,
-    is_active: row.classroom_is_active,
-    created_at: row.classroom_created_at,
-    updated_at: row.classroom_updated_at
-  };
-}
-
 function createRandomSlugSegment() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID().replace(/-/g, '').slice(0, 6);
-  }
-
-  return Math.random().toString(36).slice(2, 8);
+  if (!globalThis.crypto?.getRandomValues) throw new Error('A secure connection is required to create classroom links.');
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function buildShareSlug(projectId: string) {
@@ -143,18 +88,6 @@ function getSupabaseErrorMessage(error: unknown) {
   }
 
   return getSupabaseErrorLike(error)?.message ?? '';
-}
-
-function isMissingClassroomLoaderFunctionError(error: unknown) {
-  const errorLike = getSupabaseErrorLike(error);
-  const normalized = getSupabaseErrorMessage(error).trim().toLowerCase();
-
-  return (
-    errorLike?.code === '42883' ||
-    normalized.includes('could not find the function public.get_classroom_project_by_slug') ||
-    normalized.includes('function public.get_classroom_project_by_slug') ||
-    normalized.includes('schema cache')
-  );
 }
 
 function isMissingProjectClassroomsTableError(error: unknown) {
@@ -287,19 +220,8 @@ export async function createProjectClassroom(
     }
 
     const errorDetails = getSupabaseErrorLike(error);
-    const safeMessage =
-      errorDetails?.message ?? getSupabaseErrorMessage(error) ?? 'Unknown classroom creation failure.';
     console.error('[classrooms] failed to create classroom', {
-      message: safeMessage,
-      details: errorDetails?.details ?? null,
-      hint: errorDetails?.hint ?? null,
-      code: errorDetails?.code ?? null,
-      payload: {
-        project_id: payload.project_id,
-        owner_user_id: payload.owner_user_id,
-        name: payload.name,
-        share_slug: payload.share_slug
-      }
+      code: errorDetails?.code && /^[A-Z0-9_]{1,32}$/.test(errorDetails.code) ? errorDetails.code : null
     });
 
     if (!isUniqueConstraintError(error)) {
@@ -385,76 +307,58 @@ export async function deleteProjectClassroom(classroomId: string): Promise<void>
   }
 }
 
-export async function loadClassroomBySlug(shareSlug: string): Promise<ProjectClassroom | null> {
-  const trimmedSlug = shareSlug.trim();
-  if (!trimmedSlug) {
-    return null;
+async function loadClassroomSnapshot(slug: string): Promise<ClassroomProjectLoadResult> {
+  let offset = 0;
+  let version: string | undefined;
+  const chunks: string[] = [];
+  for (let index = 0; index < 256; index += 1) {
+    const response = await fetch('/api/classroom-project', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug, offset, version }), cache: 'no-store', referrerPolicy: 'no-referrer'
+    });
+    if (response.status === 404) throw new Error('This classroom link is unavailable.');
+    if (response.status === 429) throw new Error('Too many classroom requests. Try again shortly.');
+    if (!response.ok) throw new Error('Unable to load this classroom experience. Please try again.');
+    const part = await response.json() as { chunk?: unknown; nextOffset?: unknown; version?: unknown };
+    if (typeof part.chunk !== 'string' || part.chunk.length > 512 * 1024 ||
+      typeof part.version !== 'string' || !/^[0-9a-f]{64}$/.test(part.version) ||
+      (version && part.version !== version)) throw new Error('Unable to load this classroom experience. Please try again.');
+    version = part.version;
+    chunks.push(part.chunk);
+    const end = offset + part.chunk.length;
+    if (part.nextOffset === null) {
+      let result: ClassroomProjectLoadResult;
+      try { result = JSON.parse(chunks.join('')) as ClassroomProjectLoadResult; }
+      catch { throw new Error('Unable to load this classroom experience. Please try again.'); }
+      if (!result?.classroom?.is_active || result.classroom.share_slug !== slug ||
+        !result.project || result.classroom.project_id !== result.project.id ||
+        result.classroom.owner_user_id !== result.project.user_id) throw new Error('This classroom link is unavailable.');
+      const validated = validateProjectData(result.project.project_data);
+      if (!validated.ok) throw new Error('This classroom experience could not be loaded.');
+      return { classroom: result.classroom, project: { ...result.project, project_data: validated.value } };
+    }
+    if (!part.chunk.length || part.nextOffset !== end) throw new Error('Unable to load this classroom experience. Please try again.');
+    offset = end;
   }
-
-  const client = requireSupabaseClient();
-  const { data, error } = await client
-    .from('project_classrooms')
-    .select('*')
-    .eq('share_slug', trimmedSlug)
-    .eq('is_active', true)
-    .maybeSingle();
-
-  if (error) {
-    throw error;
-  }
-
-  return data ? mapProjectClassroom(data as ClassroomRow) : null;
+  throw new Error('This classroom experience is too large to load.');
 }
 
-export async function loadClassroomProjectBySlug(
-  shareSlug: string
-): Promise<ClassroomProjectLoadResult | null> {
-  const trimmedSlug = shareSlug.trim();
-  if (!trimmedSlug) {
-    return null;
+export async function loadClassroomBySlug(shareSlug: string): Promise<ProjectClassroom | null> {
+  const slug = shareSlug.trim();
+  if (!slug) return null;
+  try { return (await loadClassroomSnapshot(slug)).classroom; }
+  catch (error) {
+    if (error instanceof Error && error.message === 'This classroom link is unavailable.') return null;
+    throw error;
   }
+}
 
-  const client = requireSupabaseClient();
-  const loadAttempt = async (parameterName: 'classroom_slug' | 'lookup_share_slug') =>
-    client.rpc('get_classroom_project_by_slug', {
-      [parameterName]: trimmedSlug
-    });
-
-  let response = await loadAttempt('classroom_slug');
-  if (response.error && isMissingClassroomLoaderFunctionError(response.error)) {
-    response = await loadAttempt('lookup_share_slug');
-  }
-
-  const { data, error } = response;
-
-  if (error) {
-    const errorDetails = getSupabaseErrorLike(error);
-    console.error('[classrooms] failed to load classroom project', {
-      message: errorDetails?.message ?? getSupabaseErrorMessage(error) ?? 'Unknown classroom project loading failure.',
-      details: errorDetails?.details ?? null,
-      hint: errorDetails?.hint ?? null,
-      code: errorDetails?.code ?? null,
-      shareSlug: trimmedSlug
-    });
-
-    if (isMissingClassroomLoaderFunctionError(error)) {
-      throw new Error('Classroom loading setup is missing. Please apply the classroom project loader SQL in Supabase.');
-    }
-
-    throw new Error('Unable to load this classroom experience. Please try again.');
-  }
-
-  const row = Array.isArray(data)
-    ? (data[0] as ClassroomProjectRpcRow | undefined)
-    : data
-      ? (data as ClassroomProjectRpcRow)
-      : undefined;
-  if (!row) {
-    throw new Error('This classroom link is unavailable.');
-  }
-
+export async function loadClassroomProjectBySlug(shareSlug: string): Promise<ClassroomProjectLoadResult | null> {
+  const slug = shareSlug.trim();
+  if (!slug) return null;
+  const result = await loadClassroomSnapshot(slug);
   return {
-    classroom: mapProjectClassroomFromRpcRow(row),
-    project: mapCloudProjectFromRpcRow(row)
+    classroom: result.classroom,
+    project: { ...result.project, project_data: await resolveProjectMedia(result.project.project_data, (reference) => downloadProjectImage(reference, slug)) }
   };
 }

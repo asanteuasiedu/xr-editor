@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -15,6 +16,9 @@ let passwordUpdateError = null;
 let holdProjectResponse = false;
 let releaseProjectResponse;
 let projectInsertCount = 0;
+let storedProjectContainsInlineImage = false;
+let failNextStorageUpload = false;
+const storedImages = new Map();
 const fakeAuth = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', '*'); res.setHeader('Access-Control-Expose-Headers', 'X-Supabase-Api-Version');
@@ -25,6 +29,10 @@ const fakeAuth = createServer(async (req, res) => {
   let id; try { id = JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).sub; } catch {}
   const user = users[id];
   let body = ''; for await (const chunk of req) body += chunk;
+  if (url.pathname.startsWith('/storage/v1/object/sign/scene-revisions/') && req.method === 'GET') {
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.end(readFileSync(new URL('../../public/scene-library/The Global Classroom.jpg', import.meta.url))); return;
+  }
   if (url.pathname === '/auth/v1/user' && user) {
     if (req.method === 'PUT' && passwordUpdateError) {
       res.statusCode = passwordUpdateError.status;
@@ -39,8 +47,19 @@ const fakeAuth = createServer(async (req, res) => {
     res.end(JSON.stringify({ access_token: makeToken('student-a'), refresh_token: 'mock-refresh-a', token_type: 'bearer', expires_in: 3600, user: users['student-a'] })); return;
   }
   if (url.pathname === '/auth/v1/signup' && req.method === 'POST') { res.end(JSON.stringify({ user: users['student-a'] })); return; }
+  if (url.pathname.startsWith('/storage/v1/object/scene-revisions/')) {
+    const path = decodeURIComponent(url.pathname.slice('/storage/v1/object/scene-revisions/'.length));
+    if (!user || !path.startsWith(`${id}/`)) { res.statusCode = 403; res.end('{}'); return; }
+    if (req.method === 'POST') {
+      if (failNextStorageUpload) { failNextStorageUpload = false; res.statusCode = 503; res.end('{}'); return; }
+      storedImages.set(path, Buffer.from([1, 2, 3, 4])); res.end('{}'); return;
+    }
+    if (req.method === 'GET' && storedImages.has(path)) { res.setHeader('Content-Type', 'image/png'); res.end(storedImages.get(path)); return; }
+    res.statusCode = 404; res.end('{}'); return;
+  }
   if (url.pathname === '/rest/v1/projects' && req.method === 'POST') {
     const payload = JSON.parse(body); projectInsertCount++;
+    storedProjectContainsInlineImage = JSON.stringify(payload.project_data).includes('data:image/');
     if (!user || payload.user_id !== id) { res.statusCode = 403; res.end('{}'); return; }
     if (holdProjectResponse) await new Promise(resolve => { releaseProjectResponse = resolve; });
     res.end(JSON.stringify({ ...payload, id: '11111111-1111-4111-8111-111111111111', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' })); return;
@@ -71,8 +90,21 @@ try {
   if (!page) throw new Error('Chrome did not start');
   socket = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
-  let sequence = 0; const pending = new Map(); let pausedGeneration;
-  socket.addEventListener('message', event => { const msg = JSON.parse(event.data); if (msg.method === 'Fetch.requestPaused') { pausedGeneration = msg.params.requestId; return; } if (msg.id && pending.has(msg.id)) { const p = pending.get(msg.id); pending.delete(msg.id); msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result); } });
+  let sequence = 0; const pending = new Map(); let pausedGeneration; let classroomMock;
+  socket.addEventListener('message', event => {
+    const msg = JSON.parse(event.data);
+    if (msg.method === 'Fetch.requestPaused') {
+      if (classroomMock && msg.params.request.url.includes('/api/classroom-')) {
+        const request = msg.params.request;
+        const body = JSON.parse(request.postData || '{}');
+        const result = classroomMock(request.url, body);
+        void send('Fetch.fulfillRequest', { requestId: msg.params.requestId, responseCode: result.status,
+          responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify(result.body)).toString('base64') });
+      } else pausedGeneration = msg.params.requestId;
+      return;
+    }
+    if (msg.id && pending.has(msg.id)) { const p = pending.get(msg.id); pending.delete(msg.id); msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result); }
+  });
   const send = (method, params = {}) => new Promise((resolve, reject) => { const id = ++sequence; pending.set(id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params })); });
   const evaluate = async expression => { const out = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (out.exceptionDetails) throw new Error('Browser evaluation failed'); return out.result.value; };
   const waitFor = async (expression, label) => { for (let i = 0; i < 150; i++) { try { if (await evaluate(expression)) return; } catch {} await delay(100); } throw new Error(`Timed out waiting for ${label}`); };
@@ -212,6 +244,7 @@ try {
   await evaluate(`(() => { const input = document.querySelector('.profile-new-project-shell input[type=file]'); const transfer = new DataTransfer(); transfer.items.add(new File([new Uint8Array([1,2,3,4])], 'late-upload.png', { type: 'image/png' })); input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   for (let i = 0; i < 100 && !releaseProjectResponse; i++) await delay(100);
   if (!releaseProjectResponse) throw new Error('Mock project save did not start');
+  if (storedProjectContainsInlineImage) throw new Error('Cloud project insert included an inline image');
   await switchAccount(switched);
   await waitFor(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'Private Draft B'`, 'switch during upload save');
   releaseProjectResponse(); await delay(700);
@@ -239,6 +272,58 @@ try {
   await waitFor(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'Guest Draft'`, 'guest work after login');
   if (!(await evaluate(`JSON.parse(localStorage.getItem('xr-editor.local-draft.v2:user:student-a:project:draft-a') || '{}').name === 'Private Draft A'`))) throw new Error('Guest login overwrote account A earlier draft');
   console.log('PASS: logout restores guest draft and guest work survives login without overwriting account drafts');
+  holdProjectResponse = false;
+  failNextStorageUpload = true;
+  await evaluate(`document.querySelector('[aria-label="Profile"]').click()`);
+  await waitFor(`!!document.querySelector('.profile-new-project-shell input[type=file]')`, 'profile retry upload input');
+  await evaluate(`(() => { const input = document.querySelector('.profile-new-project-shell input[type=file]'); const transfer = new DataTransfer(); transfer.items.add(new File([new Uint8Array([1,2,3,4])], 'retry-upload.png', { type: 'image/png' })); input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await waitFor(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'retry-upload' && document.body.innerText.includes('Your new project is still open')`, 'failed upload retains project');
+  const priorInserts = projectInsertCount;
+  await waitFor(`!!document.querySelector('[aria-label="Save to Account"]:not(:disabled)')`, 'retry save control');
+  await evaluate(`document.querySelector('[aria-label="Save to Account"]').click()`);
+  await waitFor(`document.body.innerText.includes('Saved to Account')`, 'successful retry');
+  if (projectInsertCount !== priorInserts + 1 || storedProjectContainsInlineImage) throw new Error('Retry did not save compact project metadata');
+  console.log('PASS: failed upload retains the new local project and retry saves compact cloud data');
+
+  const classroomSlug = 'udeesa-12345678-abcdef';
+  const classroomPath = `student-a/cloud-class/${'a'.repeat(64)}`;
+  const classroomReference = `supabase-storage://scene-revisions/${classroomPath}`;
+  const classroomProject = draft('classroom-local', 'Classroom Experience');
+  classroomProject.scenes[0].panoramaUrl = classroomReference;
+  const classroomSnapshot = JSON.stringify({
+    classroom: { id: 'classroom-id', project_id: 'cloud-class', owner_user_id: 'student-a', name: 'Period 1', share_slug: classroomSlug,
+      description: null, is_active: true, created_at: '2025-01-01', updated_at: '2025-01-01' },
+    project: { id: 'cloud-class', user_id: 'student-a', title: 'Classroom Experience', description: null, status: 'draft',
+      project_data: classroomProject, thumbnail_url: null, created_at: '2025-01-01', updated_at: '2025-01-01' }
+  });
+  let classroomActive = true; let signedMediaRequests = 0;
+  classroomMock = (url, body) => {
+    if (!classroomActive || body.slug !== classroomSlug) return { status: 404, body: { error: 'Unavailable' } };
+    if (url.includes('/api/classroom-project')) return { status: 200, body: { chunk: classroomSnapshot, nextOffset: null, version: 'a'.repeat(64) } };
+    if (body.reference !== classroomReference) return { status: 404, body: { error: 'Unavailable' } };
+    signedMediaRequests++;
+    return { status: 200, body: { signedUrl: `http://127.0.0.1:${authPort}/storage/v1/object/sign/scene-revisions/${classroomPath}?token=synthetic` } };
+  };
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/classroom-*', requestStage: 'Request' }] });
+  await evaluate(`localStorage.removeItem('sb-127-auth-token')`);
+  await navigate(`${origin}/classroom/${classroomSlug}`);
+  await waitFor(`document.body.innerText.includes('Classroom Experience')`, 'guest classroom project');
+  await waitFor(`!!document.querySelector('.presentation-title')`, 'classroom present mode');
+  await waitFor(`!!document.querySelector('[aria-label="Sign Up"]')`, 'guest classroom header');
+  await waitFor(`!!document.querySelector('.pnlm-render-container canvas')`, 'classroom panorama renderer');
+  if (!signedMediaRequests || await evaluate(`!!document.querySelector('input[placeholder="My XR Project"]')`)) throw new Error('Guest classroom did not load view-only media');
+  await send('Page.reload');
+  await waitFor(`document.body.innerText.includes('Classroom Experience')`, 'classroom refresh');
+  if (signedMediaRequests < 2) throw new Error('Fresh classroom load did not reauthorize media');
+  await navigate(`${origin}/classroom/invalid-classroom`);
+  await waitFor(`document.body.innerText.includes('This classroom link is unavailable.')`, 'invalid classroom');
+  classroomActive = false;
+  const beforeDisabled = signedMediaRequests;
+  await navigate(`${origin}/classroom/${classroomSlug}`);
+  await waitFor(`document.body.innerText.includes('This classroom link is unavailable.')`, 'disabled classroom');
+  if (signedMediaRequests !== beforeDisabled) throw new Error('Disabled classroom issued a new media authorization');
+  await send('Fetch.disable');
+  console.log('PASS: fresh guest classroom loads view-only signed media; invalid and disabled links fail closed');
 } finally {
   socket?.close(); chrome?.kill('SIGTERM');
   if (vite.pid) { try { process.kill(-vite.pid, 'SIGTERM'); } catch {} }

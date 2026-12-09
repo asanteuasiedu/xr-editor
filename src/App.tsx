@@ -38,6 +38,8 @@ import {
 } from './lib/projectService';
 import { isSupabaseConfigured } from './lib/supabaseClient';
 import { isOwnedSceneRevision, isStoredSceneRevision, loadSceneRevisionImage, storeSceneRevisionImage } from './lib/sceneRevisionStorage';
+import { resolveProjectMedia } from './lib/projectMedia';
+import { downloadProjectImage } from './lib/projectMediaStorage';
 import { improveMaskToDataUrl, requestSceneImprovement, type ImprovePreview } from './lib/sceneImproveService';
 import type { ProjectAnalyticsEvent } from './types/analytics';
 import type { ProjectClassroom } from './types/classroom';
@@ -207,6 +209,12 @@ function getFriendlyCloudProjectErrorMessage(error: unknown) {
   const status = error && typeof error === 'object' && 'status' in error
     ? (error as { status?: unknown }).status
     : undefined;
+
+  if (code === 'MEDIA_AUTH') return 'Your session expired. Sign in again, then retry saving.';
+  if (code === 'MEDIA_PERMISSION' || code === 'MEDIA_CONFIGURATION') return 'Image storage is unavailable for this account. Check the Storage setup and permissions, then retry.';
+  if (code === 'MEDIA_TOO_LARGE') return 'An image exceeds the Storage size limit. Use a smaller image or ask an administrator to review the limit.';
+  if (code === 'MEDIA_UPLOAD' || code === 'MEDIA_READ') return 'An image could not be uploaded. Check your connection and Storage setup, then retry. Your local project is unchanged.';
+  if (code === 'MEDIA_DOWNLOAD') return 'A saved image could not be loaded. Check your connection and access to this project.';
 
   if (code === 'CLOUD_PROJECT_TIMEOUT' || code === '57014' || normalized.includes('timed out')) {
     return 'The project request timed out. Please try again.';
@@ -735,7 +743,6 @@ function App() {
   const lastTrackedPreviewSceneKeyRef = useRef<string | null>(null);
   const completedProjectSessionKeyRef = useRef<string | null>(null);
   const initialClassroomSlugRef = useRef(initialClassroomSlug);
-  const hasResolvedInitialClassroomRouteRef = useRef(false);
 
   useLayoutEffect(() => {
     currentUserIdRef.current = user?.id ?? null;
@@ -2733,10 +2740,17 @@ function App() {
     trackPreviewAnalyticsEvent
   ]);
 
-  const handleExportProject = () => {
+  const handleExportProject = async () => {
+    const operation = captureProjectOperation();
+    const snapshot = projectRef.current;
     setImportError(null);
     setNoticeMessage(null);
-    exportProjectToJson(project);
+    try {
+      const portable = await resolveProjectMedia(snapshot, (reference) => downloadProjectImage(reference, activeClassroom?.share_slug), true);
+      if (projectOperationIsCurrent(operation)) exportProjectToJson(portable);
+    } catch {
+      if (projectOperationIsCurrent(operation)) setImportError('Could not export all project images. Check your connection and access, then retry.');
+    }
   };
 
   const applyLoadedProject = useCallback(
@@ -3306,17 +3320,16 @@ function App() {
 
   useEffect(() => {
     const classroomSlug = initialClassroomSlugRef.current;
-    if (!classroomSlug || hasResolvedInitialClassroomRouteRef.current) {
+    if (!classroomSlug) {
       return;
     }
 
-    hasResolvedInitialClassroomRouteRef.current = true;
     let cancelled = false;
     const operation = captureProjectOperation();
 
     const loadInitialClassroomRoute = async () => {
       try {
-        console.info('[classrooms] loading classroom route', { shareSlug: classroomSlug });
+        console.info('[classrooms] loading classroom route');
         const classroomResult = await loadClassroomProjectBySlug(classroomSlug);
 
         if (cancelled || !projectOperationIsCurrent(operation)) {
@@ -3369,7 +3382,6 @@ function App() {
         }
 
         console.error('[classrooms] classroom route failed', {
-          shareSlug: classroomSlug,
           message: getErrorMessageLike(error) || 'Unknown classroom route failure.',
           code: getErrorCodeLike(error) || null,
           details: getErrorDetailsLike(error) || null,
@@ -3514,6 +3526,20 @@ function App() {
     [captureProjectOperation, isExploreOpen, projectOperationIsCurrent, refreshPublishedProjects, showTemporaryNotice, upsertCloudProjectInState, user?.id]
   );
 
+  const keepFailedCreatedProject = useCallback((draft: Project, ownerId: string, projectId: string, error: unknown) => {
+    if (!activeClassroom && (!viewingPublishedProjectId || viewingPublishedProjectOwnerId === ownerId)) {
+      saveLocalDraft(projectRef.current, ownerId);
+    }
+    applyLoadedProject(draft, { appMode: 'edit', isContextPanelOpen: true, showCreationOnboarding: false });
+    const pendingLink: CloudProjectLink = { userId: ownerId, localProjectId: draft.id, cloudProjectId: projectId, confirmed: false };
+    pendingCloudLinkRef.current = pendingLink;
+    writeCloudProjectLink(pendingLink);
+    saveLocalDraft(draft, ownerId);
+    setIsMyProjectsModalOpen(false);
+    setCloudSaveStatus('error');
+    setCloudSaveError(`Your new project is still open. ${getFriendlyCloudProjectErrorMessage(error)} Retry saving.`);
+  }, [activeClassroom, applyLoadedProject, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+
   const handleCreateProjectFromUpload = useCallback(
     async (file: File) => {
       if (!user?.id) {
@@ -3532,11 +3558,13 @@ function App() {
         panoramaUrl: imageResult.dataUrl,
         projectName: deriveSceneNameFromFile(file, 'Untitled XR Project')
       });
+      const newProjectId = createCloudProjectId();
 
       try {
         const savedProject = await saveProjectToCloud({
           userId: user.id,
           project: nextProject,
+          newProjectId,
           status: 'draft',
           isCurrent: () => projectOperationIsCurrent(operation)
         });
@@ -3558,11 +3586,10 @@ function App() {
         showTemporaryNotice('New draft project created from upload');
       } catch (error) {
         if (!projectOperationIsCurrent(operation)) return;
-        console.error('[cloud-projects] could not create project from upload', error);
-        throw new Error('Could not create the project from that image.');
+        keepFailedCreatedProject(nextProject, user.id, newProjectId, error);
       }
     },
-    [applyLoadedProject, captureProjectOperation, projectOperationIsCurrent, showTemporaryNotice, upsertCloudProjectInState, user?.id]
+    [applyLoadedProject, captureProjectOperation, keepFailedCreatedProject, projectOperationIsCurrent, showTemporaryNotice, upsertCloudProjectInState, user?.id]
   );
 
   const handleCreateProjectFromPrompt = useCallback(
@@ -3580,10 +3607,12 @@ function App() {
       const operation = captureProjectOperation();
       if (operation.userId !== user.id) return;
 
+      let nextProject: Project | null = null;
+      const newProjectId = createCloudProjectId();
       try {
         const result = await requestGenerated360Scene(trimmedPrompt);
         if (!projectOperationIsCurrent(operation)) return;
-        const nextProject = buildFreshProjectFromPanorama({
+        nextProject = buildFreshProjectFromPanorama({
           panoramaUrl: result.imageDataUrl,
           projectName: deriveProjectNameFromPrompt(trimmedPrompt),
           generationPrompt: trimmedPrompt,
@@ -3592,6 +3621,7 @@ function App() {
         const savedProject = await saveProjectToCloud({
           userId: user.id,
           project: nextProject,
+          newProjectId,
           status: 'draft',
           isCurrent: () => projectOperationIsCurrent(operation)
         });
@@ -3613,11 +3643,14 @@ function App() {
         showTemporaryNotice('New AI-generated draft project created');
       } catch (error) {
         if (!projectOperationIsCurrent(operation)) return;
-        console.error('[cloud-projects] could not create project from generation', error);
+        if (nextProject) {
+          keepFailedCreatedProject(nextProject, user.id, newProjectId, error);
+          return;
+        }
         throw new Error('Could not generate a new project right now. Try again shortly.');
       }
     },
-    [applyLoadedProject, captureProjectOperation, projectOperationIsCurrent, showTemporaryNotice, upsertCloudProjectInState, user?.id]
+    [applyLoadedProject, captureProjectOperation, keepFailedCreatedProject, projectOperationIsCurrent, showTemporaryNotice, upsertCloudProjectInState, user?.id]
   );
 
   const handleImportFileSelection = async (event: ChangeEvent<HTMLInputElement>) => {

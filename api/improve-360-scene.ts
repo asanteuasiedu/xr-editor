@@ -34,6 +34,14 @@ async function authoritativeSource(scene: SavedScene, userId: string, client: Re
   if (typeof url !== 'string') throw new ImproveInputError('The saved scene has no panorama.');
   const data = /^data:image\/(?:png|jpeg|webp);base64,([a-z0-9+/=\s]+)$/i.exec(url);
   if (data) return Buffer.from(data[1], 'base64');
+  const storagePrefix = `supabase-storage://scene-revisions/${userId}/`;
+  if (url.startsWith(storagePrefix)) {
+    const storedPath = url.slice('supabase-storage://scene-revisions/'.length);
+    if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)+$/.test(storedPath)) throw new ImproveInputError('The saved panorama reference is invalid.');
+    const stored = await client.storage.from('scene-revisions').download(storedPath);
+    if (!stored.error && stored.data && stored.data.size <= MAX_SOURCE_BYTES) return Buffer.from(await stored.data.arrayBuffer());
+    throw new ImproveInputError('The saved panorama is unavailable. Check storage access and try again.');
+  }
   const catalog = [...SCENE_LIBRARY_ITEMS.map((item) => item.panoramaUrl), STARTER_SCENE_PANORAMA_URL];
   if (catalog.includes(url) && url.startsWith('/scene-library/')) {
     return readFile(path.join(process.cwd(), 'public', 'scene-library', url.slice('/scene-library/'.length)));

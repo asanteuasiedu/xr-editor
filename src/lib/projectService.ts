@@ -1,5 +1,7 @@
 import { authConfigurationError, supabase } from './supabaseClient';
-import { storeSceneRevisionImage } from './sceneRevisionStorage';
+import { isProjectMediaReference, prepareProjectMediaForCloud, PROJECT_MEDIA_PREFIX, resolveProjectMedia } from './projectMedia';
+import { downloadProjectImage, uploadProjectImage } from './projectMediaStorage';
+import { createCloudProjectId } from '../utils/cloudProjectLink';
 import type { Project } from '../types/project';
 import type {
   CloudProject,
@@ -122,8 +124,8 @@ function logProjectRequestError(
   console.error('[cloud-projects] request failed', {
     operation,
     status,
-    code: error.code || null,
-    message: error.message?.slice(0, 240).replace(/data:[^\s]*/gi, '[redacted data URL]') || null,
+    code: error.code && /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : null,
+    message: error.code === '57014' ? 'Database statement timeout.' : null,
     ...(project ? {
       sceneCount: project.scenes.length,
       inlinePanoramaCharacters: project.scenes.reduce(
@@ -200,7 +202,7 @@ function getProjectThumbnail(project: Project) {
     null;
 
   const thumbnailUrl = activeScene?.panoramaUrl?.trim();
-  return thumbnailUrl ? thumbnailUrl : null;
+  return thumbnailUrl && !isProjectMediaReference(thumbnailUrl) && !thumbnailUrl.startsWith('data:') ? thumbnailUrl : null;
 }
 
 function mapCreatorProfileRow(row: PublicCreatorProfileRow): CloudProjectCreatorProfile {
@@ -210,20 +212,6 @@ function mapCreatorProfileRow(row: PublicCreatorProfileRow): CloudProjectCreator
     avatar_url: row.avatar_url,
     bio: row.bio
   };
-}
-
-async function externalizeInlineRevisionImages(project: Project, userId: string, isCurrent?: () => boolean): Promise<Project> {
-  const scenes = await Promise.all(project.scenes.map(async (scene) => {
-    if (!scene.imageRevisions?.some((revision) => revision.imageUrl.startsWith('data:image/'))) return scene;
-    const imageRevisions = await Promise.all(scene.imageRevisions.map(async (revision) => ({
-      ...revision,
-      imageUrl: revision.imageUrl.startsWith('data:image/')
-        ? await storeSceneRevisionImage(revision.imageUrl, userId, revision.id, isCurrent)
-        : revision.imageUrl
-    })));
-    return { ...scene, imageRevisions };
-  }));
-  return { ...project, scenes };
 }
 
 export async function saveProjectToCloud({
@@ -237,7 +225,22 @@ export async function saveProjectToCloud({
 }: SaveProjectToCloudParams): Promise<CloudProject> {
   const client = requireSupabaseClient();
   if (isCurrent && !isCurrent()) throw new Error('The account or project changed before saving.');
-  const storedProject = await externalizeInlineRevisionImages(project, userId, isCurrent);
+  const cloudProjectId = existingProjectId || newProjectId || createCloudProjectId();
+  const serializationStarted = performance.now();
+  const sourceBytes = isDevelopmentEnvironment() ? new Blob([JSON.stringify(project)]).size : undefined;
+  const sourceSerializationMs = Math.round(performance.now() - serializationStarted);
+  const started = performance.now();
+  const storedProject = await prepareProjectMediaForCloud(project, async (source) => {
+    if (isCurrent && !isCurrent()) throw new Error('The account or project changed before saving.');
+    if (isProjectMediaReference(source)) {
+      const path = source.slice(PROJECT_MEDIA_PREFIX.length);
+      if (!path.startsWith(`${userId}/`)) throw Object.assign(new Error('This image belongs to another account.'), { code: 'MEDIA_PERMISSION' });
+      if (path.startsWith(`${userId}/${cloudProjectId}/`)) return source;
+      source = await downloadProjectImage(source);
+      if (isCurrent && !isCurrent()) throw new Error('The account or project changed before saving.');
+    }
+    return uploadProjectImage(source, userId, cloudProjectId, isCurrent);
+  });
   if (isCurrent && !isCurrent()) throw new Error('The account or project changed before saving.');
   const payload: {
     user_id: string;
@@ -258,6 +261,10 @@ export async function saveProjectToCloud({
     payload.status = status;
   }
 
+  const payloadBytes = new Blob([JSON.stringify(payload)]).size;
+  const mediaElapsedMs = Math.round(performance.now() - started);
+  const databaseStarted = performance.now();
+
   if (existingProjectId) {
     let update = client
       .from('projects')
@@ -269,18 +276,20 @@ export async function saveProjectToCloud({
     if (isCurrent && !isCurrent()) throw new Error('The account or project changed while saving.');
 
     if (error) {
+      console.error('[cloud-projects] save timing', { payloadBytes, mediaElapsedMs, databaseMs: Math.round(performance.now() - databaseStarted) });
       logProjectRequestError('update', error, responseStatus, project);
       throw projectRequestError(error, responseStatus);
     }
 
-    return mapProjectRow(data as ProjectRow);
+    if (isDevelopmentEnvironment()) console.info('[cloud-projects] save metrics', { sourceBytes, sourceSerializationMs, payloadBytes, mediaElapsedMs, databaseMs: Math.round(performance.now() - databaseStarted) });
+    return { ...mapProjectRow(data as ProjectRow), project_data: project };
   }
 
   const { data, error, status: responseStatus } = await client
     .from('projects')
     .insert({
       ...payload,
-      ...(newProjectId ? { id: newProjectId } : {}),
+      id: cloudProjectId,
       status: status ?? 'draft'
     })
     .select('*')
@@ -292,11 +301,13 @@ export async function saveProjectToCloud({
     if (newProjectId && error.code === '23505') {
       return saveProjectToCloud({ userId, project, existingProjectId: newProjectId, status, isCurrent });
     }
+    console.error('[cloud-projects] save timing', { payloadBytes, mediaElapsedMs, databaseMs: Math.round(performance.now() - databaseStarted) });
     logProjectRequestError('insert', error, responseStatus, project);
     throw projectRequestError(error, responseStatus);
   }
 
-  return mapProjectRow(data as ProjectRow);
+  if (isDevelopmentEnvironment()) console.info('[cloud-projects] save metrics', { sourceBytes, sourceSerializationMs, payloadBytes, mediaElapsedMs, databaseMs: Math.round(performance.now() - databaseStarted) });
+  return { ...mapProjectRow(data as ProjectRow), project_data: project };
 }
 
 export async function loadUserProjects(userId: string): Promise<SavedProjectSummary[]> {
@@ -449,7 +460,8 @@ export async function loadPublishedProjectById(projectId: string): Promise<Cloud
     throw error;
   }
 
-  return mapProjectRow(data as ProjectRow);
+  const project = mapProjectRow(data as ProjectRow);
+  return { ...project, project_data: await resolveProjectMedia(project.project_data, downloadProjectImage) };
 }
 
 export async function loadCloudProject({ userId, projectId }: LoadCloudProjectParams): Promise<CloudProject> {
@@ -470,7 +482,8 @@ export async function loadCloudProject({ userId, projectId }: LoadCloudProjectPa
     throw projectRequestError(error, status);
   }
 
-  return mapProjectRow(data as ProjectRow);
+  const project = mapProjectRow(data as ProjectRow);
+  return { ...project, project_data: await resolveProjectMedia(project.project_data, downloadProjectImage) };
 }
 
 export async function deleteCloudProject({ userId, projectId }: DeleteCloudProjectParams): Promise<void> {
