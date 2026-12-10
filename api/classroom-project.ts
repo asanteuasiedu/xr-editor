@@ -1,4 +1,4 @@
-import { assertClassroomUnchanged, authorizeClassroom, ClassroomAccessError, parseClassroomBody, projectSnapshot, respondAccessError, setPrivateResponseHeaders, type ClassroomRequest, type ClassroomResponse } from './_classroomAccess';
+import { assertClassroomUnchanged, authorizeClassroom, ClassroomAccessError, parseClassroomBody, projectSnapshot, respondAccessError, setPrivateResponseHeaders, type ClassroomRequest, type ClassroomResponse } from './_classroomAccess.js';
 
 const CHUNK_CHARACTERS = 512 * 1024;
 const MAX_PROJECT_CHARACTERS = 128 * 1024 * 1024;

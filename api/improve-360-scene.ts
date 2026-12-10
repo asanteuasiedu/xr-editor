@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
-import { SCENE_LIBRARY_ITEMS, STARTER_SCENE_PANORAMA_URL } from '../src/utils/sceneLibrary';
-import { checkAlignment, compositeImprovement, decodeImproveInputs, ImproveInputError, prepareOpenAiEdit } from './_improveComposite';
+import { SCENE_LIBRARY_ITEMS, STARTER_SCENE_PANORAMA_URL } from '../src/utils/sceneLibrary.js';
+import { checkAlignment, compositeImprovement, decodeImproveInputs, ImproveInputError, prepareOpenAiEdit } from './_improveComposite.js';
 
 type Request = { method?: string; body?: unknown; headers?: Record<string, string | string[] | undefined> };
 type Response = { setHeader?: (name: string, value: string) => void; status: (code: number) => Response; json: (body: unknown) => void };

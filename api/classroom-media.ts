@@ -1,4 +1,4 @@
-import { assertClassroomUnchanged, authorizeClassroom, authorizedMediaPath, ClassroomAccessError, parseClassroomBody, respondAccessError, setPrivateResponseHeaders, type ClassroomRequest, type ClassroomResponse } from './_classroomAccess';
+import { assertClassroomUnchanged, authorizeClassroom, authorizedMediaPath, ClassroomAccessError, parseClassroomBody, respondAccessError, setPrivateResponseHeaders, type ClassroomRequest, type ClassroomResponse } from './_classroomAccess.js';
 
 const SIGNED_URL_SECONDS = 300;
 
