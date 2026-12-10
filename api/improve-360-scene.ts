@@ -17,45 +17,107 @@ const MAX_MASK_BYTES = 4 * 1024 * 1024;
 
 function parseInput(value: unknown): Input | null {
   if (!value || typeof value !== 'object') return null;
+
   const input = value as Record<string, unknown>;
-  if (typeof input.projectId !== 'string' || !UUID.test(input.projectId) ||
-      typeof input.requestId !== 'string' || !UUID.test(input.requestId) ||
-      typeof input.sceneId !== 'string' || !input.sceneId.trim() || input.sceneId.length > 200 ||
-      !(input.revisionId === null || typeof input.revisionId === 'string') ||
-      typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 2000) return null;
-  return { projectId: input.projectId, requestId: input.requestId, sceneId: input.sceneId,
-    revisionId: input.revisionId, prompt: input.prompt.trim() };
+  const revisionId = input.revisionId;
+
+  if (revisionId !== null && typeof revisionId !== 'string') {
+    return null;
+  }
+
+  if (
+    typeof input.projectId !== 'string' ||
+    !UUID.test(input.projectId) ||
+    typeof input.requestId !== 'string' ||
+    !UUID.test(input.requestId) ||
+    typeof input.sceneId !== 'string' ||
+    !input.sceneId.trim() ||
+    input.sceneId.length > 200 ||
+    typeof input.prompt !== 'string' ||
+    !input.prompt.trim() ||
+    input.prompt.length > 2000
+  ) {
+    return null;
+  }
+
+  return {
+    projectId: input.projectId,
+    requestId: input.requestId,
+    sceneId: input.sceneId,
+    revisionId: typeof revisionId === 'string' ? revisionId : null,
+    prompt: input.prompt.trim()
+  };
 }
 
 function digest(bytes: Uint8Array) { return createHash('sha256').update(bytes).digest('hex'); }
 
-async function authoritativeSource(scene: SavedScene, userId: string, client: ReturnType<typeof createClient>): Promise<Buffer> {
+async function authoritativeSource(
+  scene: SavedScene,
+  userId: string,
+  client: Pick<ReturnType<typeof createClient>, 'storage'>
+): Promise<Buffer> {
   const url = scene.panoramaUrl;
-  if (typeof url !== 'string') throw new ImproveInputError('The saved scene has no panorama.');
+  if (typeof url !== 'string') {
+    throw new ImproveInputError('The saved scene has no panorama.');
+  }
+
   const data = /^data:image\/(?:png|jpeg|webp);base64,([a-z0-9+/=\s]+)$/i.exec(url);
   if (data) return Buffer.from(data[1], 'base64');
+
   const storagePrefix = `supabase-storage://scene-revisions/${userId}/`;
   if (url.startsWith(storagePrefix)) {
     const storedPath = url.slice('supabase-storage://scene-revisions/'.length);
-    if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)+$/.test(storedPath)) throw new ImproveInputError('The saved panorama reference is invalid.');
+
+    if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)+$/.test(storedPath)) {
+      throw new ImproveInputError('The saved panorama reference is invalid.');
+    }
+
     const stored = await client.storage.from('scene-revisions').download(storedPath);
-    if (!stored.error && stored.data && stored.data.size <= MAX_SOURCE_BYTES) return Buffer.from(await stored.data.arrayBuffer());
-    throw new ImproveInputError('The saved panorama is unavailable. Check storage access and try again.');
+
+    if (!stored.error && stored.data && stored.data.size <= MAX_SOURCE_BYTES) {
+      return Buffer.from(await stored.data.arrayBuffer());
+    }
+
+    throw new ImproveInputError(
+      'The saved panorama is unavailable. Check storage access and try again.'
+    );
   }
-  const catalog = [...SCENE_LIBRARY_ITEMS.map((item) => item.panoramaUrl), STARTER_SCENE_PANORAMA_URL];
+
+  const catalog = [
+    ...SCENE_LIBRARY_ITEMS.map((item) => item.panoramaUrl),
+    STARTER_SCENE_PANORAMA_URL
+  ];
+
   if (catalog.includes(url) && url.startsWith('/scene-library/')) {
-    return readFile(path.join(process.cwd(), 'public', 'scene-library', url.slice('/scene-library/'.length)));
+    return readFile(
+      path.join(process.cwd(), 'public', 'scene-library', url.slice('/scene-library/'.length))
+    );
   }
+
   if (Array.isArray(scene.imageRevisions)) {
-    const revision = scene.imageRevisions.find((item: unknown) => item && typeof item === 'object' &&
-      (item as Record<string, unknown>).id === scene.currentRevisionId) as Record<string, unknown> | undefined;
+    const revision = scene.imageRevisions.find(
+      (item: unknown) =>
+        item &&
+        typeof item === 'object' &&
+        (item as Record<string, unknown>).id === scene.currentRevisionId
+    ) as Record<string, unknown> | undefined;
+
     const prefix = `supabase-storage://scene-revisions/${userId}/`;
+
     if (typeof revision?.imageUrl === 'string' && revision.imageUrl.startsWith(prefix)) {
-      const stored = await client.storage.from('scene-revisions').download(revision.imageUrl.slice('supabase-storage://scene-revisions/'.length));
-      if (!stored.error && stored.data && stored.data.size <= MAX_SOURCE_BYTES) return Buffer.from(await stored.data.arrayBuffer());
+      const stored = await client.storage
+        .from('scene-revisions')
+        .download(revision.imageUrl.slice('supabase-storage://scene-revisions/'.length));
+
+      if (!stored.error && stored.data && stored.data.size <= MAX_SOURCE_BYTES) {
+        return Buffer.from(await stored.data.arrayBuffer());
+      }
     }
   }
-  throw new ImproveInputError('This panorama source cannot be verified. Upload it to the scene before improving.');
+
+  throw new ImproveInputError(
+    'This panorama source cannot be verified. Upload it to the scene before improving.'
+  );
 }
 
 export default async function handler(request: Request, response: Response) {
@@ -119,8 +181,8 @@ export default async function handler(request: Request, response: Response) {
     const prepared = await prepareOpenAiEdit(source);
     const form = new FormData();
     form.append('model', model);
-    form.append('image', new Blob([prepared.image], { type: 'image/png' }), 'panorama.png');
-    form.append('mask', new Blob([prepared.mask], { type: 'image/png' }), 'mask.png');
+    form.append('image', new Blob([Uint8Array.from(prepared.image)], { type: 'image/png' }), 'panorama.png');
+    form.append('mask', new Blob([Uint8Array.from(prepared.mask)], { type: 'image/png' }), 'mask.png');
     form.append('size', '1536x768');
     form.append('quality', 'medium');
     form.append('output_format', 'png');
