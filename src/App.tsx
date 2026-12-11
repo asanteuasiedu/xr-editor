@@ -12,6 +12,7 @@ import ProfileModal from './components/ProfileModal';
 import ProjectAnalyticsDashboard from './components/ProjectAnalyticsDashboard';
 import UserProfilePanel from './components/UserProfilePanel';
 import ClassroomManagerPanel from './components/ClassroomManagerPanel';
+import ClassroomRouteStatus from './components/ClassroomRouteStatus';
 import CreationOnboarding from './components/CreationOnboarding';
 import Sidebar, { type EditSection } from './components/Sidebar';
 import type { GeneratedRevisionPreview } from './components/SceneRevisionControls';
@@ -81,6 +82,11 @@ type PlacementMode =
 
 type SaveState = 'saved' | 'unsaved' | 'restored';
 type AppMode = 'edit' | 'preview' | 'arPreview';
+type ClassroomLoadState =
+  | { phase: 'requesting' }
+  | { phase: 'scene'; panoramaUrl: string }
+  | { phase: 'ready' }
+  | { phase: 'error'; message: string };
 type QuestionResponse = {
   selectedIndex: number;
   isCorrect: boolean;
@@ -611,6 +617,9 @@ function App() {
   const { user, getCurrentUserId } = useAuth();
   const initialClassroomSlug = useMemo(() => getInitialClassroomSlug(), []);
   const isBootstrappingClassroomRoute = Boolean(initialClassroomSlug);
+  const [classroomLoadState, setClassroomLoadState] = useState<ClassroomLoadState>(() =>
+    isBootstrappingClassroomRoute ? { phase: 'requesting' } : { phase: 'ready' }
+  );
   const initialLoad = useMemo(() => loadLocalDraft(user?.id ?? null), []);
   const initialWalkthroughDismissed = useMemo(() => loadEditWalkthroughDismissed(), []);
   const initialProject = useMemo(
@@ -2855,6 +2864,7 @@ function App() {
     cloudProjectsRequestIdRef.current += 1;
     analyticsRequestIdRef.current += 1;
     skipNextLocalDraftSaveRef.current = true;
+    setClassroomLoadState({ phase: 'ready' });
 
     setProject(blankProject);
     setAuthModalMode(null);
@@ -3350,6 +3360,7 @@ function App() {
             showCreationOnboarding: false
           });
           setImportError('This classroom link is unavailable.');
+          setClassroomLoadState({ phase: 'error', message: 'This classroom link is unavailable.' });
           return;
         }
 
@@ -3373,6 +3384,8 @@ function App() {
           isContextPanelOpen: false,
           showCreationOnboarding: false
         });
+        const panoramaUrl = getActiveSceneFromProject(classroomResult.project.project_data)?.panoramaUrl.trim() ?? '';
+        setClassroomLoadState(panoramaUrl ? { phase: 'scene', panoramaUrl } : { phase: 'ready' });
         setIsExploreOpen(false);
         setIsMyProjectsModalOpen(false);
         setClassroomManagerProject(null);
@@ -3400,7 +3413,9 @@ function App() {
           isContextPanelOpen: false,
           showCreationOnboarding: false
         });
-        setImportError(getFriendlyClassroomErrorMessage(error));
+        const message = getFriendlyClassroomErrorMessage(error);
+        setImportError(message);
+        setClassroomLoadState({ phase: 'error', message });
       }
     };
 
@@ -3410,6 +3425,12 @@ function App() {
       cancelled = true;
     };
   }, [applyLoadedProject, captureProjectOperation, projectOperationIsCurrent]);
+
+  const handleClassroomPanoramaSettled = useCallback((panoramaUrl: string) => {
+    setClassroomLoadState((current) =>
+      current.phase === 'scene' && current.panoramaUrl === panoramaUrl ? { phase: 'ready' } : current
+    );
+  }, []);
 
   const handleDeleteCloudProject = useCallback(
     async (projectId: string) => {
@@ -4270,13 +4291,18 @@ function App() {
     };
   }, [appMode, cameraPreviewRequestId]);
 
+  if (classroomLoadState.phase === 'requesting') return <ClassroomRouteStatus />;
+  if (classroomLoadState.phase === 'error') return <ClassroomRouteStatus error={classroomLoadState.message} />;
+
   return (
     <>
+      {classroomLoadState.phase === 'scene' ? <ClassroomRouteStatus /> : null}
       <Layout
         title="XR Editor"
         subtitle="Local XR experience editor"
         mode={appMode === 'edit' ? 'edit' : 'preview'}
         overlaysHidden={appMode !== 'arPreview' && areViewerOverlaysHidden}
+        classroomLoading={classroomLoadState.phase === 'scene'}
         hideHeader={isCreationOnboardingActive}
         logoSrc="/branding/udeesa-logo.png"
         headerControls={
@@ -4769,6 +4795,7 @@ function App() {
               visitedPreviewHotspotIds={discoveredHotspotIds}
               isPreviewMode
               previewEntryId={previewEntryId}
+              onPanoramaSettled={classroomLoadState.phase === 'scene' ? handleClassroomPanoramaSettled : undefined}
               overlayContent={
                 <>
                   <div className="presentation-meta-overlay">
@@ -5226,7 +5253,9 @@ function App() {
 
 function AuthResolvedApp() {
   const { loading } = useAuth();
-  if (loading) return <main className="password-callback-page"><p className="auth-modal-copy" role="status">Checking session...</p></main>;
+  if (loading) return getInitialClassroomSlug()
+    ? <ClassroomRouteStatus />
+    : <main className="password-callback-page"><p className="auth-modal-copy" role="status">Checking session...</p></main>;
   return <App />;
 }
 

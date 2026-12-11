@@ -1,7 +1,9 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import PasswordCallbackPage, { type CallbackResult } from './components/PasswordCallbackPage';
+import ClassroomRouteStatus from './components/ClassroomRouteStatus';
 import { capturePasswordCallback, establishPasswordCallback, type PasswordCallbackRoute, type PasswordCallbackSession } from './lib/passwordCallback';
+import { getClassroomSlugFromPath } from './utils/classroomLinks';
 import './styles.css';
 
 const root = ReactDOM.createRoot(document.getElementById('root')!);
@@ -51,6 +53,7 @@ if (callbackRoute) {
   showCallback(callbackRoute);
 } else {
   // Do not initialize the shared auth client until callback URLs have been ruled out.
+  if (getClassroomSlugFromPath()) root.render(<ClassroomRouteStatus />);
   void Promise.all([import('./App'), import('./context/AuthContext')]).then(([app, auth]) => {
     if (callbackGeneration) return;
     const App = app.default;

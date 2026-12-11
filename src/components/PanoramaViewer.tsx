@@ -21,6 +21,7 @@ type PanoramaViewerProps = {
   onQuickPlaceHotspot?: (position: { yaw: number; pitch: number }) => void;
   onToggleOverlays?: () => void;
   onViewChange: (position: { yaw: number; pitch: number }) => void;
+  onPanoramaSettled?: (panoramaUrl: string) => void;
 };
 
 type ScreenPoint = {
@@ -83,7 +84,8 @@ function PanoramaViewer({
   onPanoramaClick,
   onQuickPlaceHotspot,
   onToggleOverlays,
-  onViewChange
+  onViewChange,
+  onPanoramaSettled
 }: PanoramaViewerProps) {
   const trimmedPanoramaUrl = panoramaUrl.trim();
   const hasSceneMedia = trimmedPanoramaUrl !== '';
@@ -100,6 +102,7 @@ function PanoramaViewer({
   const onQuickPlaceHotspotRef = useRef(onQuickPlaceHotspot);
   const onToggleOverlaysRef = useRef(onToggleOverlays);
   const onViewChangeRef = useRef(onViewChange);
+  const onPanoramaSettledRef = useRef(onPanoramaSettled);
   const interactionModeRef = useRef(interactionMode);
   const isPreviewModeRef = useRef(isPreviewMode);
   const longPressTimeoutRef = useRef<number | null>(null);
@@ -140,6 +143,10 @@ function PanoramaViewer({
   useEffect(() => {
     onViewChangeRef.current = onViewChange;
   }, [onViewChange]);
+
+  useEffect(() => {
+    onPanoramaSettledRef.current = onPanoramaSettled;
+  }, [onPanoramaSettled]);
 
   useEffect(() => {
     interactionModeRef.current = interactionMode;
@@ -364,7 +371,20 @@ function PanoramaViewer({
       hotSpots: []
     } as unknown as Parameters<typeof window.pannellum.viewer>[1];
 
-    const viewer = window.pannellum.viewer(containerRef.current, viewerConfig);
+    const viewerContainer = containerRef.current;
+    let viewer: ReturnType<typeof window.pannellum.viewer>;
+    try {
+      viewer = window.pannellum.viewer(viewerContainer, viewerConfig);
+    } catch (error) {
+      const initialError = viewerContainer.querySelector<HTMLElement>('.pnlm-error-msg');
+      if (!onPanoramaSettledRef.current || !initialError?.textContent?.trim()) throw error;
+      setIsPanoramaLoading(false);
+      onPanoramaSettledRef.current(trimmedPanoramaUrl);
+      return () => {
+        viewerContainer.replaceChildren();
+        viewerContainer.classList.remove('pnlm-container');
+      };
+    }
     const shell = shellRef.current;
     const dragFix = shell?.querySelector<HTMLElement>('.pnlm-dragfix') ?? null;
     const aboutMessage = shell?.querySelector<HTMLElement>('.pnlm-about-msg') ?? null;
@@ -400,6 +420,7 @@ function PanoramaViewer({
       emitViewPosition();
       clearLoading();
       scheduleIdleAutoRotateResume();
+      if (viewerRef.current === viewer) onPanoramaSettledRef.current?.(trimmedPanoramaUrl);
     });
     viewer.on('mouseup', emitViewPosition);
     viewer.on('touchend', emitViewPosition);
@@ -456,7 +477,14 @@ function PanoramaViewer({
       clearAutoRotateResume();
       setIsPanoramaLoading(false);
       setHasPanoramaError(true);
+      if (viewerRef.current === viewer) onPanoramaSettledRef.current?.(trimmedPanoramaUrl);
     });
+
+    // Pannellum can display a malformed-URL error before listeners are registered.
+    const initialError = containerRef.current?.querySelector<HTMLElement>('.pnlm-error-msg');
+    if (initialError?.style.display && initialError.style.display !== 'none') {
+      onPanoramaSettledRef.current?.(trimmedPanoramaUrl);
+    }
 
     const handleContextMenu = (event: MouseEvent) => {
       if (isPreviewModeRef.current || interactionModeRef.current !== 'idle' || !onQuickPlaceHotspotRef.current) {

@@ -5,6 +5,7 @@ type LayoutProps = {
   subtitle: string;
   mode: 'edit' | 'preview';
   overlaysHidden?: boolean;
+  classroomLoading?: boolean;
   hideHeader?: boolean;
   logoSrc?: string;
   headerControls?: ReactNode;
@@ -18,6 +19,7 @@ function Layout({
   subtitle,
   mode,
   overlaysHidden = false,
+  classroomLoading = false,
   hideHeader = false,
   logoSrc,
   headerControls,
@@ -26,7 +28,10 @@ function Layout({
   main
 }: LayoutProps) {
   return (
-    <div className={`app-shell app-shell-${mode} ${overlaysHidden ? 'app-shell-overlays-hidden' : ''}`}>
+    <div
+      className={`app-shell app-shell-${mode} ${overlaysHidden ? 'app-shell-overlays-hidden' : ''} ${classroomLoading ? 'app-shell-classroom-loading' : ''}`}
+      aria-hidden={classroomLoading || undefined}
+    >
       {!hideHeader ? (
         <header className="app-header">
           <div className="app-brand">

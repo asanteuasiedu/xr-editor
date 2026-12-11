@@ -2697,6 +2697,33 @@ select {
   background: radial-gradient(ellipse at 30% 0%, rgba(82, 52, 141, 0.42), transparent 52%), #080a12;
 }
 
+.classroom-route-status {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 20px;
+  background: #080a12;
+  color: rgba(255, 255, 255, 0.92);
+  text-align: center;
+}
+
+.classroom-route-status p {
+  margin: 0;
+}
+
+.classroom-route-status a {
+  color: #c8beff;
+}
+
+.app-shell-classroom-loading {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .password-callback-card {
   max-height: calc(100dvh - 40px);
   overflow-y: auto;

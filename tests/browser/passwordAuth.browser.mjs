@@ -18,6 +18,8 @@ let releaseProjectResponse;
 let projectInsertCount = 0;
 let storedProjectContainsInlineImage = false;
 let failNextStorageUpload = false;
+let slowClassroomPanoramaGate = null;
+let slowClassroomPanoramaRequests = 0;
 const storedImages = new Map();
 const fakeAuth = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
@@ -29,6 +31,12 @@ const fakeAuth = createServer(async (req, res) => {
   let id; try { id = JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).sub; } catch {}
   const user = users[id];
   let body = ''; for await (const chunk of req) body += chunk;
+  if (url.pathname === '/slow-classroom-panorama.jpg' && req.method === 'GET') {
+    slowClassroomPanoramaRequests++;
+    if (slowClassroomPanoramaGate) await slowClassroomPanoramaGate;
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.end(readFileSync(new URL('../../public/scene-library/The Global Classroom.jpg', import.meta.url))); return;
+  }
   if (url.pathname.startsWith('/storage/v1/object/sign/scene-revisions/') && req.method === 'GET') {
     res.setHeader('Content-Type', 'image/jpeg');
     res.end(readFileSync(new URL('../../public/scene-library/The Global Classroom.jpg', import.meta.url))); return;
@@ -97,9 +105,9 @@ try {
       if (classroomMock && msg.params.request.url.includes('/api/classroom-')) {
         const request = msg.params.request;
         const body = JSON.parse(request.postData || '{}');
-        const result = classroomMock(request.url, body);
-        void send('Fetch.fulfillRequest', { requestId: msg.params.requestId, responseCode: result.status,
-          responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify(result.body)).toString('base64') });
+        void Promise.resolve(classroomMock(request.url, body)).then((result) =>
+          send('Fetch.fulfillRequest', { requestId: msg.params.requestId, responseCode: result.status,
+            responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify(result.body)).toString('base64') }));
       } else pausedGeneration = msg.params.requestId;
       return;
     }
@@ -296,6 +304,76 @@ try {
     project: { id: 'cloud-class', user_id: 'student-a', title: 'Classroom Experience', description: null, status: 'draft',
       project_data: classroomProject, thumbnail_url: null, created_at: '2025-01-01', updated_at: '2025-01-01' }
   });
+  const slowProject = draft('slow-classroom', 'Classroom Experience');
+  slowProject.scenes[0].name = 'First Scene';
+  slowProject.scenes.push({ id: 'saved-opening-scene', name: 'Saved Opening Scene', mediaType: 'image',
+    panoramaUrl: `http://127.0.0.1:${authPort}/slow-classroom-panorama.jpg`,
+    hotspots: [{ id: 'opening-zone', type: 'info', title: 'Opening insight', body: 'Preserved insight', yaw: 0, pitch: 0 }] });
+  slowProject.activeSceneId = 'saved-opening-scene';
+  const slowSnapshotObject = JSON.parse(classroomSnapshot);
+  slowSnapshotObject.project.project_data = slowProject;
+  const slowClassroomSnapshot = JSON.stringify(slowSnapshotObject);
+  let releaseClassroomProject;
+  const classroomProjectGate = new Promise((resolve) => { releaseClassroomProject = resolve; });
+  let classroomProjectRequested = false;
+  let releaseClassroomPanorama;
+  slowClassroomPanoramaGate = new Promise((resolve) => { releaseClassroomPanorama = resolve; });
+  classroomMock = async (url, body) => {
+    if (body.slug !== classroomSlug || !url.includes('/api/classroom-project')) return { status: 404, body: { error: 'Unavailable' } };
+    classroomProjectRequested = true;
+    await classroomProjectGate;
+    return { status: 200, body: { chunk: slowClassroomSnapshot, nextOffset: null, version: 'a'.repeat(64) } };
+  };
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/classroom-*', requestStage: 'Request' }] });
+  await evaluate(`localStorage.removeItem('sb-127-auth-token')`);
+  const observer = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    window.__classroomPlaceholderSeen = false;
+    new MutationObserver(() => {
+      const text = document.body?.innerText || '';
+      if (text.includes('Select or generate a scene') || text.includes('Start by describing a learning environment') || text.includes('Blank Tour') || text.includes('Scene 1')) {
+        window.__classroomPlaceholderSeen = true;
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true });
+  })()` });
+  await navigate(`${origin}/classroom/${classroomSlug}`);
+  await waitFor(`document.body.innerText.trim() === 'Loading classroom…'`, 'classroom request status');
+  for (let i = 0; i < 100 && !classroomProjectRequested; i++) await delay(100);
+  if (!classroomProjectRequested) throw new Error('Slow classroom request did not start');
+  await delay(300);
+  if (!(await evaluate(`document.body.innerText.trim() === 'Loading classroom…'`))) throw new Error('Classroom request status disappeared before the request completed');
+  releaseClassroomProject();
+  for (let i = 0; i < 100 && !slowClassroomPanoramaRequests; i++) await delay(100);
+  if (!slowClassroomPanoramaRequests) throw new Error('Slow opening panorama request did not start');
+  await delay(300);
+  if (!(await evaluate(`document.body.innerText.trim() === 'Loading classroom…'`))) throw new Error('Classroom status disappeared before the opening panorama loaded');
+  releaseClassroomPanorama();
+  await waitFor(`document.body.innerText.includes('Saved Opening Scene') && !document.querySelector('.classroom-route-status')`, 'saved opening scene');
+  await waitFor(`!!document.querySelector('[data-hotspot-id="opening-zone"]')`, 'saved opening insight zone');
+  if (await evaluate(`window.__classroomPlaceholderSeen`)) throw new Error('Classroom showed an editor placeholder during initial loading');
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: observer.identifier });
+  console.log('PASS: slow classroom project and panorama show only loading status and preserve the saved opening scene and insight zone');
+
+  slowClassroomPanoramaGate = null;
+  const brokenSnapshotObject = JSON.parse(slowClassroomSnapshot);
+  brokenSnapshotObject.project.project_data.scenes[1].panoramaUrl = `http://127.0.0.1:${authPort}/missing-classroom-panorama.jpg`;
+  const brokenClassroomSnapshot = JSON.stringify(brokenSnapshotObject);
+  classroomMock = (url, body) => body.slug === classroomSlug && url.includes('/api/classroom-project')
+    ? { status: 200, body: { chunk: brokenClassroomSnapshot, nextOffset: null, version: 'a'.repeat(64) } }
+    : { status: 404, body: { error: 'Unavailable' } };
+  await navigate(`${origin}/classroom/${classroomSlug}`);
+  await waitFor(`!document.querySelector('.classroom-route-status') && !!document.querySelector('.pnlm-error-msg')?.textContent.trim()`, 'classroom panorama error');
+  console.log('PASS: a failed classroom panorama releases the loading status and retains the viewer error');
+
+  const malformedSnapshotObject = JSON.parse(slowClassroomSnapshot);
+  malformedSnapshotObject.project.project_data.scenes[1].panoramaUrl = 'http://[';
+  const malformedClassroomSnapshot = JSON.stringify(malformedSnapshotObject);
+  classroomMock = (url, body) => body.slug === classroomSlug && url.includes('/api/classroom-project')
+    ? { status: 200, body: { chunk: malformedClassroomSnapshot, nextOffset: null, version: 'a'.repeat(64) } }
+    : { status: 404, body: { error: 'Unavailable' } };
+  await navigate(`${origin}/classroom/${classroomSlug}`);
+  await waitFor(`!document.querySelector('.classroom-route-status') && !!document.querySelector('.pnlm-error-msg')?.textContent.trim()`, 'malformed classroom panorama error');
+  console.log('PASS: a synchronous malformed-panorama error does not leave classroom loading stuck');
+
   let classroomActive = true; let signedMediaRequests = 0;
   classroomMock = (url, body) => {
     if (!classroomActive || body.slug !== classroomSlug) return { status: 404, body: { error: 'Unavailable' } };
@@ -304,8 +382,6 @@ try {
     signedMediaRequests++;
     return { status: 200, body: { signedUrl: `http://127.0.0.1:${authPort}/storage/v1/object/sign/scene-revisions/${classroomPath}?token=synthetic` } };
   };
-  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/classroom-*', requestStage: 'Request' }] });
-  await evaluate(`localStorage.removeItem('sb-127-auth-token')`);
   await navigate(`${origin}/classroom/${classroomSlug}`);
   await waitFor(`document.body.innerText.includes('Classroom Experience')`, 'guest classroom project');
   await waitFor(`!!document.querySelector('.presentation-title')`, 'classroom present mode');
@@ -317,6 +393,7 @@ try {
   if (signedMediaRequests < 2) throw new Error('Fresh classroom load did not reauthorize media');
   await navigate(`${origin}/classroom/invalid-classroom`);
   await waitFor(`document.body.innerText.includes('This classroom link is unavailable.')`, 'invalid classroom');
+  if (await evaluate(`document.body.innerText.includes('Select or generate a scene') || document.body.innerText.includes('Blank Tour')`)) throw new Error('Unavailable classroom showed editor placeholders');
   classroomActive = false;
   const beforeDisabled = signedMediaRequests;
   await navigate(`${origin}/classroom/${classroomSlug}`);
@@ -324,6 +401,12 @@ try {
   if (signedMediaRequests !== beforeDisabled) throw new Error('Disabled classroom issued a new media authorization');
   await send('Fetch.disable');
   console.log('PASS: fresh guest classroom loads view-only signed media; invalid and disabled links fail closed');
+
+  await evaluate(`localStorage.clear(); localStorage.setItem('sb-127-auth-token', ${JSON.stringify(saved)})`);
+  await navigate(origin);
+  await waitFor(`document.querySelector('.viewer-empty-message')?.textContent === 'Select or generate a scene'`, 'author empty-scene instructions');
+  if (!(await evaluate(`document.querySelector('.viewer-empty-subtext')?.textContent.includes('Start by describing a learning environment')`))) throw new Error('Author empty-scene supporting text changed');
+  console.log('PASS: authoring an empty scene still shows the existing instructions');
 } finally {
   socket?.close(); chrome?.kill('SIGTERM');
   if (vite.pid) { try { process.kill(-vite.pid, 'SIGTERM'); } catch {} }
