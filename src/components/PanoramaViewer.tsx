@@ -1,8 +1,12 @@
-import type { CSSProperties, ReactNode } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import type { ComponentType, CSSProperties, ReactNode, RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import 'pannellum/build/pannellum.js';
 import 'pannellum/build/pannellum.css';
 import type { Hotspot, HotspotPolygonPoint } from '../types/project';
+import { particleTransitionConfig } from './transitions/particleTransitionConfig';
+import type { ParticleSceneTransitionProps } from './transitions/ParticleSceneTransition';
+import type { TransitionView } from './transitions/transitionTypes';
+import './transitions/ParticleSceneTransition.css';
 
 type PanoramaViewerProps = {
   panoramaUrl: string;
@@ -12,6 +16,8 @@ type PanoramaViewerProps = {
   visitedPreviewHotspotIds?: string[];
   isPreviewMode?: boolean;
   previewEntryId?: number;
+  sceneActivationId?: string;
+  transitionCanDisplay?: boolean;
   overlayContent?: ReactNode;
   editorPopoverContent?: ReactNode;
   interactionMode: 'idle' | 'placingNewHotspot' | 'movingExistingHotspot' | 'drawingPolygon';
@@ -48,6 +54,47 @@ const IDLE_AUTOROTATE_SPEED = -0.35;
 const PREVIEW_RIPPLE_DURATION_MS = 980;
 const PREVIEW_RIPPLE_POST_LOAD_DELAY_MS = 320;
 
+type TransitionGateProps = Omit<ParticleSceneTransitionProps, 'onComplete'> & { viewerContainer: RefObject<HTMLDivElement> };
+
+function TransitionGate({ viewerContainer, ...props }: TransitionGateProps) {
+  const [Component, setComponent] = useState<ComponentType<ParticleSceneTransitionProps> | null>(null);
+  const [active, setActive] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timeout = window.setTimeout(() => { if (!cancelled) setActive(false); }, particleTransitionConfig.preparationTimeoutMs);
+    void import('./transitions/ParticleSceneTransition').then((module) => {
+      window.clearTimeout(timeout);
+      if (!cancelled) setComponent(() => module.default);
+    }).catch(() => { window.clearTimeout(timeout); if (!cancelled) setActive(false); });
+    return () => { cancelled = true; window.clearTimeout(timeout); };
+  }, []);
+
+  useEffect(() => {
+    const container = viewerContainer.current;
+    if (!container || !active) return;
+    container.inert = true;
+    return () => { container.inert = false; };
+  }, [active, viewerContainer]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setActive(false); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active]);
+
+  if (!active || props.viewerFailed) return null;
+  if (!Component) return (
+    <div className="particle-scene-transition">
+      {particleTransitionConfig.allowSkip ? <button type="button" className="particle-scene-transition-skip" onClick={() => setActive(false)}>
+        Skip animation
+      </button> : null}
+    </div>
+  );
+  return <Component {...props} onComplete={() => setActive(false)} />;
+}
+
 function getHotspotShape(hotspot: Hotspot) {
   return hotspot.shape === 'polygon' ? 'polygon' : 'point';
 }
@@ -76,6 +123,8 @@ function PanoramaViewer({
   visitedPreviewHotspotIds = [],
   isPreviewMode = false,
   previewEntryId = 0,
+  sceneActivationId,
+  transitionCanDisplay = true,
   overlayContent,
   editorPopoverContent,
   interactionMode,
@@ -116,6 +165,10 @@ function PanoramaViewer({
   const projectedDrawingSignatureRef = useRef('');
   const [hasPanoramaError, setHasPanoramaError] = useState(false);
   const [isPanoramaLoading, setIsPanoramaLoading] = useState(false);
+  const [panoramaStatus, setPanoramaStatus] = useState<{ url: string; phase: 'loading' | 'ready' | 'error' }>({ url: '', phase: 'loading' });
+  const [reducedMotion, setReducedMotion] = useState(() =>
+    particleTransitionConfig.respectReducedMotion && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  );
   const [isLoadingOverlayVisible, setIsLoadingOverlayVisible] = useState(false);
   const [editorPopoverStyle, setEditorPopoverStyle] = useState<CSSProperties | null>(null);
   const [useEditorPopoverFallback, setUseEditorPopoverFallback] = useState(false);
@@ -123,6 +176,27 @@ function PanoramaViewer({
   const [projectedPolygons, setProjectedPolygons] = useState<ProjectedPolygon[]>([]);
   const [projectedDrawingPoints, setProjectedDrawingPoints] = useState<ScreenPoint[]>([]);
   const isEmptySceneState = !hasSceneMedia && !hasPanoramaError;
+  const viewerReady = panoramaStatus.url === trimmedPanoramaUrl && panoramaStatus.phase === 'ready';
+  const viewerFailed = panoramaStatus.url === trimmedPanoramaUrl && panoramaStatus.phase === 'error';
+  const getTransitionView = useCallback((): TransitionView | null => {
+    const viewer = viewerRef.current;
+    if (!viewer) return null;
+    const settings = viewer.getConfig?.();
+    const compatible = !settings || (Math.abs((settings.haov ?? 360) - 360) < 0.01 &&
+      Math.abs((settings.vaov ?? 180) - 180) < 0.01 && Math.abs(settings.vOffset ?? 0) < 0.01 &&
+      Math.abs(settings.roll ?? 0) < 0.01 && Math.abs(settings.horizonPitch ?? 0) < 0.01 &&
+      Math.abs(settings.horizonRoll ?? 0) < 0.01);
+    return { yaw: viewer.getYaw(), pitch: viewer.getPitch(), hfov: viewer.getHfov(), compatible };
+  }, []);
+
+  useEffect(() => {
+    if (!particleTransitionConfig.respectReducedMotion) return;
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!media) return;
+    const onChange = (event: MediaQueryListEvent) => setReducedMotion(event.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     onActivateHotspotRef.current = onActivateHotspot;
@@ -359,6 +433,7 @@ function PanoramaViewer({
 
     setHasPanoramaError(false);
     setIsPanoramaLoading(true);
+    setPanoramaStatus({ url: trimmedPanoramaUrl, phase: 'loading' });
 
     const viewerConfig = {
       type: 'equirectangular',
@@ -376,6 +451,7 @@ function PanoramaViewer({
     try {
       viewer = window.pannellum.viewer(viewerContainer, viewerConfig);
     } catch (error) {
+      setPanoramaStatus({ url: trimmedPanoramaUrl, phase: 'error' });
       const initialError = viewerContainer.querySelector<HTMLElement>('.pnlm-error-msg');
       if (!onPanoramaSettledRef.current || !initialError?.textContent?.trim()) throw error;
       setIsPanoramaLoading(false);
@@ -417,6 +493,7 @@ function PanoramaViewer({
     };
 
     viewer.on('load', () => {
+      if (viewerRef.current === viewer) setPanoramaStatus({ url: trimmedPanoramaUrl, phase: 'ready' });
       emitViewPosition();
       clearLoading();
       scheduleIdleAutoRotateResume();
@@ -474,6 +551,7 @@ function PanoramaViewer({
       onPanoramaClickRef.current({ yaw: down.yaw, pitch: down.pitch });
     });
     viewer.on('error', () => {
+      if (viewerRef.current === viewer) setPanoramaStatus({ url: trimmedPanoramaUrl, phase: 'error' });
       clearAutoRotateResume();
       setIsPanoramaLoading(false);
       setHasPanoramaError(true);
@@ -483,6 +561,7 @@ function PanoramaViewer({
     // Pannellum can display a malformed-URL error before listeners are registered.
     const initialError = containerRef.current?.querySelector<HTMLElement>('.pnlm-error-msg');
     if (initialError?.style.display && initialError.style.display !== 'none') {
+      setPanoramaStatus({ url: trimmedPanoramaUrl, phase: 'error' });
       onPanoramaSettledRef.current?.(trimmedPanoramaUrl);
     }
 
@@ -1140,6 +1219,17 @@ function PanoramaViewer({
               <p>Composing your immersive environment...</p>
             </div>
           </div>
+        ) : null}
+        {particleTransitionConfig.enabled && isPreviewMode && hasSceneMedia && !reducedMotion && !viewerFailed ? (
+          <TransitionGate
+            key={sceneActivationId ?? `preview-${previewEntryId}`}
+            viewerContainer={containerRef}
+            panoramaUrl={trimmedPanoramaUrl}
+            viewerReady={viewerReady}
+            viewerFailed={viewerFailed}
+            canDisplay={transitionCanDisplay}
+            getView={getTransitionView}
+          />
         ) : null}
         {!hasSceneMedia || hasPanoramaError ? (
           <div className="viewer-fallback-overlay viewer-fallback-overlay-empty" role="status" aria-live="polite">

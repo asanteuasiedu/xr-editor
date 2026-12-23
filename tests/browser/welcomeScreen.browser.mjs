@@ -1,0 +1,315 @@
+import { createServer } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { writeFileSync } from 'node:fs';
+import sharp from 'sharp';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const image = await sharp({ create: { width: 8, height: 4, channels: 3, background: '#6382a6' } }).png().toBuffer();
+const imageDataUrl = `data:image/png;base64,${image.toString('base64')}`;
+const testUser = { id: 'welcome-test-user', email: 'creator@example.test', aud: 'authenticated', role: 'authenticated',
+  app_metadata: {}, user_metadata: {}, created_at: '2025-01-01T00:00:00Z' };
+const testToken = `${Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: testUser.id, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.c2lnbmF0dXJl`;
+const fakeSupabase = createServer((request, response) => {
+  response.setHeader('Access-Control-Allow-Origin', '*');
+  response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
+  response.setHeader('Access-Control-Allow-Headers', '*');
+  response.setHeader('Content-Type', 'application/json');
+  if (request.method === 'OPTIONS') { response.statusCode = 204; response.end(); return; }
+  if (request.url?.startsWith('/auth/v1/token') && request.method === 'POST') {
+    response.end(JSON.stringify({ access_token: testToken, refresh_token: 'mock-refresh', token_type: 'bearer', expires_in: 3600, user: testUser })); return;
+  }
+  if (request.url?.startsWith('/auth/v1/user')) { response.end(JSON.stringify(testUser)); return; }
+  if (request.url?.startsWith('/rest/v1/profiles')) {
+    response.end(JSON.stringify([{ id: 'welcome-profile', user_id: testUser.id, email: testUser.email, display_name: 'Test Creator',
+      organization: null, avatar_url: null, bio: null, profile_type: 'individual', role: 'creator',
+      created_at: testUser.created_at, updated_at: testUser.created_at }])); return;
+  }
+  if (request.url?.startsWith('/rest/v1/')) { response.end('[]'); return; }
+  response.statusCode = 404;
+  response.end('{}');
+});
+await new Promise((resolve) => fakeSupabase.listen(0, '127.0.0.1', resolve));
+const authPort = fakeSupabase.address().port;
+const portProbe = createNetServer();
+await new Promise((resolve) => portProbe.listen(0, '127.0.0.1', resolve));
+const vitePort = portProbe.address().port;
+await new Promise((resolve) => portProbe.close(resolve));
+const vite = spawn('npm', ['run', 'dev', '--', '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], {
+  cwd: root,
+  env: { ...process.env, VITE_SUPABASE_URL: `http://127.0.0.1:${authPort}`, VITE_SUPABASE_ANON_KEY: 'mock-browser-anon' },
+  stdio: 'ignore',
+  detached: true
+});
+
+let chrome;
+let socket;
+try {
+  const origin = `http://127.0.0.1:${vitePort}`;
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(origin)).ok) break; } catch { /* Wait for Vite. */ }
+    await delay(100);
+    if (i === 99) throw new Error('Local Vite server did not start');
+  }
+  const debugProbe = createNetServer();
+  await new Promise((resolve) => debugProbe.listen(0, '127.0.0.1', resolve));
+  const debugPort = debugProbe.address().port;
+  await new Promise((resolve) => debugProbe.close(resolve));
+  chrome = spawn(chromePath, ['--headless=new', '--no-first-run', '--disable-extensions', '--use-gl=angle',
+    '--use-angle=swiftshader', '--enable-unsafe-swiftshader', `--remote-debugging-port=${debugPort}`,
+    `--user-data-dir=/private/tmp/xr-welcome-browser-${Date.now()}`, 'about:blank'], { stdio: 'ignore' });
+  let page;
+  for (let i = 0; i < 100 && !page; i++) {
+    try { page = (await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).find((item) => item.type === 'page'); } catch { /* Wait for Chrome. */ }
+    if (!page) await delay(100);
+  }
+  if (!page) throw new Error('Chrome did not start');
+  socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, { once: true });
+    socket.addEventListener('error', reject, { once: true });
+  });
+  let sequence = 0;
+  const pending = new Map();
+  const consoleErrors = [];
+  const generationRequests = [];
+  let generationFailure = true;
+  socket.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data);
+    if (message.method === 'Runtime.exceptionThrown') consoleErrors.push('Browser runtime exception');
+    if (message.method === 'Fetch.requestPaused') {
+      const request = message.params.request;
+      generationRequests.push(JSON.parse(request.postData || '{}'));
+      const status = generationFailure ? 429 : 200;
+      const body = generationFailure ? { error: 'Mock generation limit reached.' } : { imageDataUrl, imageModel: 'mock-model' };
+      void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: status,
+        responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+        body: Buffer.from(JSON.stringify(body)).toString('base64') });
+      return;
+    }
+    if (message.id && pending.has(message.id)) {
+      const request = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) request.reject(new Error(message.error.message)); else request.resolve(message.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++sequence;
+    pending.set(id, { resolve, reject });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression) => {
+    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) throw new Error(`Browser evaluation failed: ${result.exceptionDetails.text}`);
+    return result.result.value;
+  };
+  const waitFor = async (expression, label) => {
+    for (let i = 0; i < 180; i++) {
+      try { if (await evaluate(expression)) return; } catch { /* The page can navigate while polling. */ }
+      await delay(100);
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+  const navigate = async (suffix = '/?fresh=1') => {
+    await send('Page.navigate', { url: `${origin}${suffix}` });
+    await waitFor('document.readyState === "complete"', 'page load');
+  };
+  const viewport = async (width, height, mobile = false) => {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+    await delay(300);
+    if (!(await evaluate('document.documentElement.scrollWidth <= innerWidth'))) throw new Error(`Horizontal overflow at ${width}px`);
+  };
+  const fillPrompt = (value) => evaluate(`(() => {
+    const element = document.querySelector('#creation-onboarding-prompt');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(element, ${JSON.stringify(value)});
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.focus();
+  })()`);
+  const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    if (location.search.includes('fresh=1')) localStorage.clear();
+    window.__sphereFrames = 0;
+    const clear = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function(...args) {
+      if (this.canvas.classList.contains('particle-sphere-canvas')) window.__sphereFrames++;
+      return clear.apply(this, args);
+    };
+  })()` });
+  await viewport(1440, 900);
+  await navigate();
+  await waitFor(`!!document.querySelector('.welcome-screen .particle-sphere-canvas')`, 'welcome screen');
+  await waitFor(`window.__sphereFrames > 2`, 'particle animation');
+  if (!(await evaluate(`document.querySelector('.welcome-brand-logo')?.getAttribute('src') === '/branding/udeesa-logo.png'`))) throw new Error('Existing logo was not used');
+  if (!(await evaluate(`document.querySelector('.welcome-description')?.textContent.includes('Generate spatial learning environments')`))) throw new Error('Welcome copy is missing');
+  if (!(await evaluate(`document.querySelector('[aria-label="Generate"]').disabled`))) throw new Error('Empty prompt should not submit');
+  const desktop = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync('/private/tmp/xr-welcome-desktop.png', Buffer.from(desktop.data, 'base64'));
+  await viewport(900, 1000);
+  await viewport(390, 844, true);
+  if (!(await evaluate(`document.querySelector('[aria-label="Upload a 360 image"]').getBoundingClientRect().width >= 40`))) throw new Error('Mobile action is too small');
+  const mobile = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync('/private/tmp/xr-welcome-mobile.png', Buffer.from(mobile.data, 'base64'));
+  console.log('PASS: first-time desktop, tablet, and mobile welcome layouts');
+
+  await viewport(1440, 900);
+  await click('[aria-label="Pause animation"]');
+  await waitFor(`!!document.querySelector('[aria-label="Resume animation"]')`, 'paused control');
+  await delay(600);
+  const pausedFrames = await evaluate('window.__sphereFrames');
+  await delay(500);
+  const laterPausedFrames = await evaluate('window.__sphereFrames');
+  if (laterPausedFrames !== pausedFrames) throw new Error(`Paused sphere kept animating (${pausedFrames} -> ${laterPausedFrames})`);
+  await fillPrompt('a coral reef ecosystem');
+  await evaluate(`window.__originalSphere = document.querySelector('.particle-sphere-canvas'); true`);
+  await fillPrompt('a coral reef ecosystem for middle school');
+  if (!(await evaluate(`document.activeElement.id === 'creation-onboarding-prompt' && window.__originalSphere === document.querySelector('.particle-sphere-canvas')`))) throw new Error('Typing lost focus or restarted the sphere');
+  await evaluate(`window.__sphereBefore = document.querySelector('.particle-sphere-canvas').toDataURL()`);
+  const point = await evaluate(`(() => { const r = document.querySelector('.particle-sphere-canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x + 30, y: point.y });
+  if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Hover did not affect the sphere');
+  await evaluate(`window.__sphereBefore = document.querySelector('.particle-sphere-canvas').toDataURL()`);
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+  if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Click ripple did not affect the sphere');
+  await evaluate(`window.__sphereBefore = document.querySelector('.particle-sphere-canvas').toDataURL()`);
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x + 55, y: point.y, button: 'left', clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x + 55, y: point.y, button: 'left', clickCount: 1 });
+  if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Overlapping ripple did not affect the sphere');
+  await evaluate(`window.__sphereBefore = document.querySelector('.particle-sphere-canvas').toDataURL()`);
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x + 80, y: point.y + 30, button: 'left' });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x + 80, y: point.y + 30, button: 'left', clickCount: 1 });
+  if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Dragging did not rotate the sphere');
+  await evaluate(`window.__sphereBefore = document.querySelector('.particle-sphere-canvas').toDataURL(); document.querySelector('.particle-sphere-canvas').focus()`);
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft' });
+  if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Keyboard rotation did not affect the sphere');
+  await evaluate(`window.__sphereBefore = document.querySelector('.particle-sphere-canvas').toDataURL()`);
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space' });
+  if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Keyboard pulse did not affect the sphere');
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  await evaluate(`window.__sphereBefore = document.querySelector('.particle-sphere-canvas').toDataURL()`);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: point.x, y: point.y }] });
+  await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x + 70, y: point.y + 25 }] });
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Touch interaction did not affect the sphere');
+  await click('[aria-label="Resume animation"]');
+  await delay(300);
+  if ((await evaluate('window.__sphereFrames')) <= pausedFrames) throw new Error('Sphere did not resume');
+  await evaluate(`Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'))`);
+  await delay(200);
+  const hiddenFrames = await evaluate('window.__sphereFrames');
+  await delay(300);
+  if ((await evaluate('window.__sphereFrames')) !== hiddenFrames) throw new Error('Hidden tab kept animating');
+  await evaluate(`delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))`);
+  await waitFor(`window.__sphereFrames > ${hiddenFrames}`, 'visible tab animation');
+  console.log('PASS: pause/resume, typing focus, hover, overlapping ripples, drag, keyboard, and touch');
+
+  await click('.welcome-sign-in');
+  await waitFor(`!!document.querySelector('[aria-label="Close authentication panel"]')`, 'existing sign-in modal');
+  await delay(150);
+  const obscuredFrames = await evaluate('window.__sphereFrames');
+  await delay(300);
+  if ((await evaluate('window.__sphereFrames')) !== obscuredFrames) throw new Error('Sphere continued behind auth modal');
+  await click('[aria-label="Close authentication panel"]');
+  await click('[aria-label="Select a location from our catalog"]');
+  await waitFor(`!!document.querySelector('.scene-picker-overlay .scene-library-button')`, 'existing catalog');
+  if (!(await evaluate(`(() => { const e = document.querySelector('.scene-library-button'); const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`))) throw new Error('Welcome screen blocked the catalog');
+  await evaluate(`[...document.querySelectorAll('.scene-picker-overlay button')].find((button) => button.textContent.trim() === 'Close').click()`);
+  if (!(await evaluate(`document.querySelector('#creation-onboarding-prompt').value === 'a coral reef ecosystem for middle school'`))) throw new Error('Catalog cancellation lost the prompt');
+  await evaluate(`document.querySelector('.welcome-prompt input[type=file]').dispatchEvent(new Event('change', { bubbles: true }))`);
+  if (!(await evaluate(`document.querySelector('#creation-onboarding-prompt').value === 'a coral reef ecosystem for middle school'`))) throw new Error('Upload cancellation lost the prompt');
+  await evaluate(`(() => { const input = document.querySelector('.welcome-prompt input[type=file]'); const files = new DataTransfer(); files.items.add(new File(['x'], 'not-image.txt', { type: 'text/plain' })); input.files = files.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await waitFor(`document.body.innerText.includes('Unsupported file type')`, 'upload validation');
+  if (!(await evaluate(`document.querySelector('#creation-onboarding-prompt').value === 'a coral reef ecosystem for middle school'`))) throw new Error('Upload failure lost the prompt');
+  console.log('PASS: existing auth and catalog flows, cancellation, and upload validation');
+
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/generate-360-scene', requestStage: 'Request' }] });
+  await click('[aria-label="Generate"]');
+  await waitFor(`document.body.innerText.includes('Mock generation limit reached.')`, 'generation error');
+  if (!(await evaluate(`document.querySelector('#creation-onboarding-prompt').value === 'a coral reef ecosystem for middle school'`))) throw new Error('Generation failure lost the prompt');
+  generationFailure = false;
+  await click('[aria-label="Generate"]');
+  await waitFor(`!!document.querySelector('.welcome-screen-exiting')`, 'welcome fade');
+  await waitFor(`!document.querySelector('.welcome-screen')`, 'welcome unmount');
+  await waitFor(`document.body.innerText.includes('Sign in to edit and save this experience.')`, 'guest preview gate');
+  await delay(150);
+  const framesAfterUnmount = await evaluate('window.__sphereFrames');
+  await delay(350);
+  if ((await evaluate('window.__sphereFrames')) !== framesAfterUnmount) throw new Error('Sphere continued animating after unmount');
+  if (generationRequests.length !== 2 || generationRequests.some((request) => request.prompt !== 'a coral reef ecosystem for middle school')) throw new Error('Unexpected generation request');
+  await send('Fetch.disable');
+  console.log('PASS: mocked generation failure/retry, guest preview, fade, and animation cleanup');
+
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await navigate();
+  await waitFor(`!!document.querySelector('[aria-label="Resume animation"]')`, 'reduced motion');
+  await delay(200);
+  const reducedFrames = await evaluate('window.__sphereFrames');
+  await delay(300);
+  if ((await evaluate('window.__sphereFrames')) !== reducedFrames) throw new Error('Reduced-motion sphere animated by default');
+  console.log('PASS: reduced-motion preference pauses the sphere');
+
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  await navigate();
+  await waitFor(`!!document.querySelector('[aria-label="Select a location from our catalog"]')`, 'fresh welcome');
+  await click('[aria-label="Select a location from our catalog"]');
+  await waitFor(`!!document.querySelector('.scene-library-button')`, 'catalog selection');
+  await click('.scene-library-button');
+  await waitFor(`!document.querySelector('.welcome-screen')`, 'catalog transition');
+  await waitFor(`document.body.innerText.includes('Sign in to edit and save this experience.')`, 'catalog guest preview');
+  console.log('PASS: existing catalog selection opens guest preview');
+
+  await navigate();
+  await waitFor(`!!document.querySelector('.welcome-prompt input[type=file]')`, 'upload control');
+  await evaluate(`(() => { const input = document.querySelector('.welcome-prompt input[type=file]'); const files = new DataTransfer(); const binary = atob(${JSON.stringify(image.toString('base64'))}); files.items.add(new File([Uint8Array.from(binary, c => c.charCodeAt(0))], 'test-360.png', { type: 'image/png' })); input.files = files.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await waitFor(`!document.querySelector('.welcome-screen')`, 'upload transition');
+  await waitFor(`document.body.innerText.includes('Sign in to edit and save this experience.')`, 'upload guest preview');
+  if (consoleErrors.length) throw new Error('Unexpected browser runtime exception');
+  console.log('PASS: existing upload opens guest preview without browser runtime exceptions');
+
+  await evaluate(`[...document.querySelectorAll('.public-view-helper-actions button')].find((button) => button.textContent.trim() === 'Login').click()`);
+  await waitFor(`!!document.querySelector('.auth-modal-form')`, 'guest preview login');
+  await evaluate(`(() => {
+    for (const [selector, value] of [['input[type=email]', 'creator@example.test'], ['input[type=password]', 'mock-password']]) {
+      const input = document.querySelector('.auth-modal-form ' + selector);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    document.querySelector('.auth-modal-form button[type=submit]').click();
+  })()`);
+  await waitFor(`!!document.querySelector('input[placeholder="My XR Project"]')`, 'editor after guest sign-in');
+  if (await evaluate(`!!document.querySelector('.welcome-screen')`)) throw new Error('Welcome screen returned after guest sign-in');
+  await waitFor(`!!document.querySelector('.pnlm-render-container canvas')`, 'uploaded panorama after guest sign-in');
+  if (!(await evaluate(`Object.keys(localStorage).some((key) => key.startsWith('xr-editor.local-draft.v2:user:welcome-test-user:project:') && localStorage.getItem(key)?.includes('data:image/png;base64,'))`))) {
+    throw new Error('Uploaded panorama was not preserved in the signed-in draft');
+  }
+  console.log('PASS: guest upload survives sign-in and enters the existing editor');
+
+  const noCanvas = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(...args) {
+      if (this.classList.contains('particle-sphere-canvas')) return null;
+      return getContext.apply(this, args);
+    };
+  })()` });
+  await navigate();
+  await waitFor(`!!document.querySelector('#creation-onboarding-prompt')`, 'welcome without canvas');
+  await fillPrompt('a classroom without canvas support');
+  if (!(await evaluate(`!document.querySelector('[aria-label="Generate"]').disabled`))) throw new Error('Welcome controls failed without canvas support');
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: noCanvas.identifier });
+  console.log('PASS: welcome controls remain usable without canvas support');
+} finally {
+  socket?.close();
+  chrome?.kill('SIGTERM');
+  if (vite.pid) { try { process.kill(-vite.pid, 'SIGTERM'); } catch { /* Already stopped. */ } }
+  fakeSupabase.close();
+}

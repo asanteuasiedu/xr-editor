@@ -6294,6 +6294,10 @@ select {
   .app-body {
     grid-template-columns: 82px minmax(0, 1fr) 340px;
   }
+
+  .app-shell-preview .app-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 980px) {

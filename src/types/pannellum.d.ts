@@ -38,6 +38,14 @@ type PannellumViewer = {
   getYaw: () => number;
   getPitch: () => number;
   getHfov: () => number;
+  getConfig?: () => {
+    haov?: number;
+    vaov?: number;
+    vOffset?: number;
+    roll?: number;
+    horizonPitch?: number;
+    horizonRoll?: number;
+  };
   setHfov: (hfov: number, animated?: number | boolean) => void;
   lookAt: (pitch: number, yaw: number, hfov?: number, animated?: number | boolean) => void;
   destroy: () => void;

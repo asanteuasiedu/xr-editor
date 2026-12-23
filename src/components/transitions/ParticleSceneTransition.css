@@ -1,0 +1,34 @@
+.particle-scene-transition {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 48%, #160d32 0%, #0b071c 48%, #050310 100%);
+}
+
+.particle-scene-transition-interactive { touch-action: none; }
+
+.particle-scene-transition-surface,
+.particle-scene-transition-surface canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.particle-scene-transition-skip {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid rgba(198, 169, 255, 0.55);
+  border-radius: 999px;
+  background: rgba(11, 7, 28, 0.82);
+  color: #fff;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.particle-scene-transition-skip:hover { background: rgba(83, 56, 137, 0.9); }
+.particle-scene-transition-skip:focus-visible { outline: 2px solid #c6a9ff; outline-offset: 3px; }

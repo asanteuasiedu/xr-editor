@@ -1,10 +1,15 @@
 import type { ChangeEvent, FormEvent } from 'react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AuthControls from './AuthControls';
+import ParticleSphere from './ParticleSphere';
 import { CatalogIcon, SparklesIcon, UploadIcon } from './icons';
+import './CreationOnboarding.css';
 
 type CreationOnboardingProps = {
   isAuthenticated: boolean;
+  isExiting: boolean;
+  isObscured: boolean;
+  onExitComplete: () => void;
   onGenerate: (prompt: string) => Promise<void>;
   onOpenCatalog: () => void;
   onUploadImage: (file: File) => Promise<void>;
@@ -16,8 +21,15 @@ type CreationOnboardingProps = {
 
 type CreationOnboardingStatus = 'idle' | 'loading' | 'error';
 
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+}
+
 function CreationOnboarding({
   isAuthenticated,
+  isExiting,
+  isObscured,
+  onExitComplete,
   onGenerate,
   onOpenCatalog,
   onUploadImage,
@@ -26,76 +38,82 @@ function CreationOnboarding({
   onOpenSignUp,
   onOpenProfile
 }: CreationOnboardingProps) {
+  const screenRef = useRef<HTMLDivElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const [prompt, setPrompt] = useState('');
   const [status, setStatus] = useState<CreationOnboardingStatus>('idle');
   const [message, setMessage] = useState<string | null>(null);
+  const [animationPaused, setAnimationPaused] = useState(prefersReducedMotion);
 
   const trimmedPrompt = prompt.trim();
   const isBusy = status === 'loading';
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!media) return;
+    const onChange = (event: MediaQueryListEvent) => setAnimationPaused(event.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
 
-    if (!trimmedPrompt || isBusy) {
+  useEffect(() => {
+    if (screenRef.current) screenRef.current.inert = isExiting;
+    if (!isExiting) return;
+    if (prefersReducedMotion()) {
+      onExitComplete();
       return;
     }
+    const timeout = window.setTimeout(onExitComplete, 500);
+    return () => window.clearTimeout(timeout);
+  }, [isExiting, onExitComplete]);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!trimmedPrompt || isBusy || isExiting) return;
 
     setStatus('loading');
     setMessage('Generating your 360 scene...');
-
     try {
       await onGenerate(trimmedPrompt);
     } catch (error) {
       setStatus('error');
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : 'Could not generate the scene right now. Try another prompt or try again shortly.'
-      );
+      setMessage(error instanceof Error
+        ? error.message
+        : 'Could not generate the scene right now. Try another prompt or try again shortly.');
     }
   };
 
   const handleUploadSelection = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-
-    if (!file || isBusy) {
-      return;
-    }
+    if (!file || isBusy || isExiting) return;
 
     setStatus('loading');
     setMessage('Uploading your 360 image...');
-
     try {
       await onUploadImage(file);
     } catch (error) {
       setStatus('error');
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : 'Could not load that 360 image right now. Try another file.'
-      );
+      setMessage(error instanceof Error ? error.message : 'Could not load that 360 image right now. Try another file.');
     }
   };
 
   return (
-    <div className="creation-onboarding" role="dialog" aria-modal="true" aria-label="Start creating with Udēēsa">
-      <div className="creation-onboarding-ripple viewer-empty-ripple" aria-hidden="true">
-        <div className="viewer-empty-ripple-core" />
-        <div className="viewer-empty-ripple-rings" />
-        <div className="viewer-empty-ripple-sheen" />
-      </div>
-
-      <header className="creation-onboarding-header">
-        <div className="creation-onboarding-brand">
-          <img src="/branding/udeesa-logo.png" alt="Udēēsa logo" className="creation-onboarding-logo" />
-          <div>
-            <p className="creation-onboarding-brand-kicker">UDĒĒSA</p>
-            <p className="creation-onboarding-brand-subtitle">XR For You.</p>
-          </div>
+    <div
+      ref={screenRef}
+      className={`welcome-screen${isExiting ? ' welcome-screen-exiting' : ''}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Start creating with Udēēsa"
+      aria-hidden={isExiting || undefined}
+    >
+      <header className="welcome-header">
+        <div className="welcome-brand">
+          <img src="/branding/udeesa-logo.png" alt="" className="welcome-brand-logo" />
+          <span className="welcome-brand-name">UDĒĒSA</span>
+          <span className="welcome-brand-divider" aria-hidden="true" />
+          <span className="welcome-brand-product">XR Editor</span>
         </div>
-
         <AuthControls
           variant="onboarding"
           onOpenExplore={onOpenExplore}
@@ -105,52 +123,46 @@ function CreationOnboarding({
         />
       </header>
 
-      <div className="creation-onboarding-center">
-        <section className="creation-onboarding-card">
-          <p className="creation-onboarding-card-kicker">Set the scene</p>
-          <h2>Start Creating with Udēēsa</h2>
-          <p className="creation-onboarding-card-copy">
-            Generate a 360 learning environment from a prompt, upload your own 360 image, or choose a starting location from the catalog.
+      <main className="welcome-main">
+        <ParticleSphere paused={animationPaused} suspended={isExiting || isObscured} />
+        <section className="welcome-content" aria-labelledby="welcome-title">
+          <p className="welcome-eyebrow">Set the scene</p>
+          <h1 id="welcome-title">Start Creating<br />with <span>Udēēsa</span></h1>
+          <p className="welcome-description">
+            Generate spatial learning environments from a prompt, upload your own 360° image, or choose a starting location from the catalog.
           </p>
 
-          <form className="creation-onboarding-form" onSubmit={handleSubmit}>
-            <label className="creation-onboarding-field" htmlFor="creation-onboarding-prompt">
-              <span className="sr-only">Describe your learning environment</span>
-              <input
-                id="creation-onboarding-prompt"
-                type="text"
-                value={prompt}
-                onChange={(event) => {
-                  setPrompt(event.target.value);
-                  if (status !== 'loading') {
-                    setStatus('idle');
-                    setMessage(null);
-                  }
-                }}
-                placeholder="Describe your learning environment"
-                disabled={isBusy}
-              />
-            </label>
-
-            <input
-              ref={uploadInputRef}
-              type="file"
-              accept="image/*"
-              className="sr-only"
-              onChange={handleUploadSelection}
+          <form className="welcome-prompt" onSubmit={handleSubmit}>
+            <label className="sr-only" htmlFor="creation-onboarding-prompt">Describe your learning environment</label>
+            <textarea
+              id="creation-onboarding-prompt"
+              value={prompt}
+              onChange={(event) => {
+                setPrompt(event.target.value);
+                if (status !== 'loading') {
+                  setStatus('idle');
+                  setMessage(null);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder="Describe your learning environment"
+              disabled={isBusy}
+              rows={3}
             />
-
-            <div className="scene-start-actions">
+            <input ref={uploadInputRef} type="file" accept="image/*" className="sr-only" onChange={handleUploadSelection} />
+            <div className="welcome-actions">
               <button
                 type="button"
-                className="scene-start-icon-action"
+                className="welcome-action"
                 aria-label="Select a location from our catalog"
                 title="Select a location from our catalog"
                 onClick={() => {
-                  if (status !== 'loading') {
-                    setStatus('idle');
-                    setMessage(null);
-                  }
+                  if (status !== 'loading') { setStatus('idle'); setMessage(null); }
                   onOpenCatalog();
                 }}
                 disabled={isBusy}
@@ -158,16 +170,13 @@ function CreationOnboarding({
                 <CatalogIcon aria-hidden="true" />
                 <span>Catalog</span>
               </button>
-
               <button
                 type="button"
-                className="scene-start-icon-action"
+                className="welcome-action"
                 aria-label="Upload a 360 image"
                 title="Upload a 360 image"
                 onClick={() => {
-                  if (isBusy) {
-                    return;
-                  }
+                  if (isBusy) return;
                   setStatus('idle');
                   setMessage(null);
                   uploadInputRef.current?.click();
@@ -177,10 +186,9 @@ function CreationOnboarding({
                 <UploadIcon aria-hidden="true" />
                 <span>Upload</span>
               </button>
-
               <button
                 type="submit"
-                className="scene-start-icon-action scene-start-icon-action-primary"
+                className="welcome-action welcome-action-primary"
                 aria-label="Generate"
                 title="Generate"
                 disabled={!trimmedPrompt || isBusy}
@@ -191,25 +199,35 @@ function CreationOnboarding({
             </div>
           </form>
 
-          {!isAuthenticated ? (
-            <p className="creation-onboarding-card-copy">
-              Generate or select a scene to preview your experience. Sign in to edit and save.
-            </p>
-          ) : null}
-
           {message ? (
-            <p
-              className={`creation-onboarding-status ${
-                status === 'error' ? 'creation-onboarding-status-error' : 'creation-onboarding-status-info'
-              }`}
-              role="status"
-              aria-live="polite"
-            >
+            <p className={`welcome-status${status === 'error' ? ' welcome-status-error' : ''}`} role="status" aria-live="polite">
               {message}
             </p>
           ) : null}
         </section>
-      </div>
+      </main>
+
+      <footer className="welcome-footer">
+        <p>
+          Generate or select a scene to preview your experience.{' '}
+          {isAuthenticated ? 'Sign in' : <button type="button" className="welcome-sign-in" onClick={onOpenSignIn}>Sign in</button>}{' '}
+          to edit and save.
+        </p>
+        <span className="welcome-interaction-hint" aria-hidden="true">Hover to stir · Click to ripple · Drag to rotate</span>
+        <button
+          type="button"
+          className="welcome-motion-toggle"
+          aria-label={animationPaused ? 'Resume animation' : 'Pause animation'}
+          title={animationPaused ? 'Resume animation' : 'Pause animation'}
+          onClick={() => setAnimationPaused((current) => !current)}
+        >
+          {animationPaused ? (
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+          ) : (
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14" /></svg>
+          )}
+        </button>
+      </footer>
     </div>
   );
 }

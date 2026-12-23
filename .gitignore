@@ -5,3 +5,10 @@ dist
 .env
 .env.local
 .env.*.local
+.vercel
+
+# Local environment secrets
+.env.local
+
+# Private student records
+/private/

@@ -707,6 +707,7 @@ function App() {
   const [showCreationOnboarding, setShowCreationOnboarding] = useState(() =>
     isBootstrappingClassroomRoute ? false : !projectHasValidActiveScene(initialProject)
   );
+  const [isCreationOnboardingExiting, setIsCreationOnboardingExiting] = useState(false);
   const [pendingWalkthroughAfterOnboarding, setPendingWalkthroughAfterOnboarding] = useState(false);
   const [previewEntryId, setPreviewEntryId] = useState(0);
   const [completionDismissed, setCompletionDismissed] = useState(false);
@@ -1436,6 +1437,9 @@ function App() {
 
   useEffect(() => () => revisionImageCacheRef.current.clear(), [currentUserId]);
   const isCreationOnboardingActive = appMode === 'edit' && showCreationOnboarding;
+  useEffect(() => {
+    if (isCreationOnboardingActive) setIsCreationOnboardingExiting(false);
+  }, [isCreationOnboardingActive]);
   const publicProjectHelperMessage = !isViewingPublishedProject
     ? null
     : isAuthenticated
@@ -4017,6 +4021,7 @@ function App() {
   };
 
   const completeCreationOnboarding = useCallback(() => {
+    setIsCreationOnboardingExiting(true);
     setShowCreationOnboarding(false);
     setIsScenePickerOpen(false);
     if (user) {
@@ -4034,6 +4039,10 @@ function App() {
     setSelectedHotspotId(null);
     setPlacementMode({ type: 'idle' });
   }, [user]);
+
+  const handleCreationOnboardingExit = useCallback(() => {
+    setIsCreationOnboardingExiting(false);
+  }, []);
 
   const handleOnboardingGenerateScene = async (prompt: string) => {
     await handleGenerateSceneFromPrompt(prompt);
@@ -4676,19 +4685,22 @@ function App() {
 	                  </div>
 	                </div>
 	              ) : null}
-              {isCreationOnboardingActive ? (
-                <CreationOnboarding
-                  isAuthenticated={isAuthenticated}
-                  onGenerate={handleOnboardingGenerateScene}
-                  onOpenCatalog={handleOpenScenePicker}
-                  onUploadImage={handleOnboardingUploadScene}
-                  onOpenExplore={handleOpenExplore}
-                  onOpenSignIn={handleOpenSignIn}
-                  onOpenSignUp={handleOpenSignUp}
-                  onOpenProfile={handleOpenProfile}
-                />
-              ) : null}
             </section>
+          ) : null}
+          {isCreationOnboardingActive || isCreationOnboardingExiting ? (
+            <CreationOnboarding
+              isAuthenticated={isAuthenticated}
+              isExiting={isCreationOnboardingExiting}
+              isObscured={isScenePickerOpen || isExploreOpen || authModalMode !== null || isProfileModalOpen || isMyProjectsModalOpen || Boolean(activeExternalExperience)}
+              onExitComplete={handleCreationOnboardingExit}
+              onGenerate={handleOnboardingGenerateScene}
+              onOpenCatalog={handleOpenScenePicker}
+              onUploadImage={handleOnboardingUploadScene}
+              onOpenExplore={handleOpenExplore}
+              onOpenSignIn={handleOpenSignIn}
+              onOpenSignUp={handleOpenSignUp}
+              onOpenProfile={handleOpenProfile}
+            />
           ) : null}
           {appMode === 'preview' && importError ? <p className="presentation-toast">{importError}</p> : null}
           {appMode === 'arPreview' ? (
@@ -4795,6 +4807,8 @@ function App() {
               visitedPreviewHotspotIds={discoveredHotspotIds}
               isPreviewMode
               previewEntryId={previewEntryId}
+              sceneActivationId={`${project.id}:${activeScene.id}:${previewEntryId}`}
+              transitionCanDisplay={classroomLoadState.phase !== 'scene'}
               onPanoramaSettled={classroomLoadState.phase === 'scene' ? handleClassroomPanoramaSettled : undefined}
               overlayContent={
                 <>
