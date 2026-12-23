@@ -12,3 +12,8 @@ dist
 
 # Private student records
 /private/
+
+# Generated build files and macOS metadata
+/dist/
+*.tsbuildinfo
+.DS_Store
