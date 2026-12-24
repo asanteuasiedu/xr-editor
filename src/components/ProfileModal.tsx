@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { CloseIcon } from './icons';
+import { CloseIcon, RefreshIcon } from './icons';
 import PasswordForm from './PasswordForm';
+import { usePanelPresence } from './usePanelPresence';
 
 function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const { user, profile, profileLoading, updateProfile, refreshProfile, changePassword, requestPasswordReset, isConfigured } = useAuth();
+  const panel = usePanelPresence(isOpen && Boolean(user), onClose);
   const [displayName, setDisplayName] = useState('');
   const [organization, setOrganization] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
@@ -31,7 +33,7 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
     setMessage(null);
   }, [isOpen, profile?.avatar_url, profile?.bio, profile?.display_name, profile?.organization]);
 
-  if (!isOpen || !user) {
+  if (!panel.present || !user) {
     return null;
   }
 
@@ -63,7 +65,7 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
   };
 
   return (
-    <div className="auth-modal-backdrop" role="dialog" aria-modal="true" aria-label="Your profile" onClick={onClose}>
+    <div ref={panel.rootRef} className={`auth-modal-backdrop panel-motion${panel.closing ? ' panel-is-exiting' : ''}`} role="dialog" aria-modal="true" aria-hidden={panel.closing || undefined} aria-label="Your profile" onClick={onClose}>
       <div className="auth-modal-card profile-modal-card" onClick={(event) => event.stopPropagation()}>
         <div className="auth-modal-header">
           <div className="auth-modal-heading">
@@ -77,6 +79,20 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
             <button
               type="button"
               className="panel-icon-action"
+              aria-label="Refresh profile"
+              title="Refresh profile"
+              onClick={() => {
+                setStatus('idle');
+                setMessage(null);
+                void refreshProfile();
+              }}
+              disabled={isSaving || !isConfigured}
+            >
+              <RefreshIcon aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="panel-icon-action"
               aria-label="Close account panel"
               title="Close account panel"
               onClick={onClose}
@@ -86,6 +102,7 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
           </div>
         </div>
 
+        <div className="panel-scroll-content" role="region" aria-label="Account settings" tabIndex={0}>
         {!isConfigured ? (
           <p className="auth-modal-status auth-modal-status-error">
             Authentication is not configured yet. Add the Supabase Vite environment variables to enable profiles.
@@ -210,18 +227,6 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
             >
               {isSaving ? 'Saving Profile...' : 'Save Profile'}
             </button>
-            <button
-              type="button"
-              className="ui-button ui-button-secondary auth-modal-switch"
-              onClick={() => {
-                setStatus('idle');
-                setMessage(null);
-                void refreshProfile();
-              }}
-              disabled={isSaving || !isConfigured}
-            >
-              Refresh Profile
-            </button>
           </div>
         </form>
         <details className="profile-password-section">
@@ -247,6 +252,7 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
           {recoveryMessage ? <p className={`auth-modal-status ${recoveryStatus === 'error' ? 'auth-modal-status-error' : 'auth-modal-status-success'}`}
             role={recoveryStatus === 'error' ? 'alert' : 'status'} aria-live="polite">{recoveryMessage}</p> : null}
         </details>
+        </div>
       </div>
     </div>
   );

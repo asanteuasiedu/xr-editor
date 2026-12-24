@@ -13,6 +13,7 @@ const imageDataUrl = `data:image/png;base64,${image.toString('base64')}`;
 const testUser = { id: 'welcome-test-user', email: 'creator@example.test', aud: 'authenticated', role: 'authenticated',
   app_metadata: {}, user_metadata: {}, created_at: '2025-01-01T00:00:00Z' };
 const testToken = `${Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: testUser.id, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.c2lnbmF0dXJl`;
+let publishedReads = 0;
 const fakeSupabase = createServer((request, response) => {
   response.setHeader('Access-Control-Allow-Origin', '*');
   response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
@@ -28,7 +29,7 @@ const fakeSupabase = createServer((request, response) => {
       organization: null, avatar_url: null, bio: null, profile_type: 'individual', role: 'creator',
       created_at: testUser.created_at, updated_at: testUser.created_at }])); return;
   }
-  if (request.url?.startsWith('/rest/v1/')) { response.end('[]'); return; }
+  if (request.url?.startsWith('/rest/v1/')) { if (request.url.startsWith('/rest/v1/projects')) publishedReads++; response.end('[]'); return; }
   response.statusCode = 404;
   response.end('{}');
 });
@@ -150,11 +151,39 @@ try {
   if (!(await evaluate(`document.querySelector('[aria-label="Generate"]').disabled`))) throw new Error('Empty prompt should not submit');
   const desktop = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync('/private/tmp/xr-welcome-desktop.png', Buffer.from(desktop.data, 'base64'));
-  await viewport(900, 1000);
+  await viewport(1280, 800);
+  await viewport(1024, 768);
+  await viewport(768, 1024, true);
   await viewport(390, 844, true);
   if (!(await evaluate(`document.querySelector('[aria-label="Upload a 360 image"]').getBoundingClientRect().width >= 40`))) throw new Error('Mobile action is too small');
   const mobile = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync('/private/tmp/xr-welcome-mobile.png', Buffer.from(mobile.data, 'base64'));
+  await viewport(375, 667, true);
+  await click('[aria-label="Explore"]');
+  await waitFor(`!!document.querySelector('.explore-panel-header')`, 'Explore panel');
+  await delay(350);
+  const headerLayout = await evaluate(`(() => {
+    const title = document.querySelector('.explore-panel-header h2'); title.textContent = 'A very long published experiences heading for layout verification';
+    const refreshButton = document.querySelector('[aria-label="Refresh published experiences"]');
+    const closeButton = document.querySelector('[aria-label="Close Explore"]');
+    const refresh = refreshButton.getBoundingClientRect();
+    const close = closeButton.getBoundingClientRect();
+    const heading = title.getBoundingClientRect();
+    return { size: Math.min(parseFloat(getComputedStyle(refreshButton).width), parseFloat(getComputedStyle(refreshButton).height), parseFloat(getComputedStyle(closeButton).width), parseFloat(getComputedStyle(closeButton).height)), ordered: refresh.right <= close.left, separated: heading.right <= refresh.left, inside: close.right <= innerWidth };
+  })()`);
+  if (headerLayout.size < 44 || !headerLayout.ordered || !headerLayout.separated || !headerLayout.inside) throw new Error(`Explore header controls do not fit mobile layout: ${JSON.stringify(headerLayout)}`);
+  const exploreBefore = await evaluate(`(() => { const header = document.querySelector('.explore-panel-header'), scroll = document.querySelector('.explore-panel-scroll'), style = getComputedStyle(header); return { top: header.getBoundingClientRect().top, separate: header.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().top + 1, transparent: style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none' }; })()`);
+  if (!exploreBefore.separate || !exploreBefore.transparent) throw new Error('Explore header is not transparent and separate from scrolling');
+  await evaluate(`document.querySelector('.explore-panel-scroll').scrollTop = 500`);
+  if (!(await evaluate(`(() => { const scroll = document.querySelector('.explore-panel-scroll'), header = document.querySelector('.explore-panel-header').getBoundingClientRect(); return scroll.scrollTop > 0 && Math.abs(header.top - ${exploreBefore.top}) < 1 && header.bottom <= scroll.getBoundingClientRect().top + 1; })()`))) {
+    throw new Error('Explore content did not scroll independently of its header');
+  }
+  const readsBeforeRefresh = publishedReads;
+  await click('[aria-label="Refresh published experiences"]');
+  for (let i = 0; i < 100 && publishedReads <= readsBeforeRefresh; i++) await delay(100);
+  if (publishedReads <= readsBeforeRefresh) throw new Error('Explore refresh did not reload published projects');
+  await click('[aria-label="Close Explore"]');
+  await waitFor(`!document.querySelector('.explore-panel-backdrop')`, 'Explore close animation');
   console.log('PASS: first-time desktop, tablet, and mobile welcome layouts');
 
   await viewport(1440, 900);
@@ -213,17 +242,34 @@ try {
   await waitFor(`window.__sphereFrames > ${hiddenFrames}`, 'visible tab animation');
   console.log('PASS: pause/resume, typing focus, hover, overlapping ripples, drag, keyboard, and touch');
 
-  await click('.welcome-sign-in');
+  await evaluate(`document.querySelector('.welcome-sign-in').focus(); document.querySelector('.welcome-sign-in').click()`);
   await waitFor(`!!document.querySelector('[aria-label="Close authentication panel"]')`, 'existing sign-in modal');
   await delay(150);
   const obscuredFrames = await evaluate('window.__sphereFrames');
   await delay(300);
   if ((await evaluate('window.__sphereFrames')) !== obscuredFrames) throw new Error('Sphere continued behind auth modal');
   await click('[aria-label="Close authentication panel"]');
+  await waitFor(`!document.querySelector('.auth-modal-backdrop[aria-label="Log in to Udēēsa"]')`, 'auth close animation');
+  if (!(await evaluate(`document.activeElement === document.querySelector('.welcome-sign-in')`))) throw new Error('Auth close did not restore focus');
+  await click('.welcome-sign-in');
+  await waitFor(`!!document.querySelector('.auth-modal-backdrop:not([aria-hidden="true"]) [aria-label="Close authentication panel"]')`, 'reopened auth modal');
+  await click('[aria-label="Close authentication panel"]');
+  await click('.welcome-sign-in');
+  await waitFor(`!!document.querySelector('.auth-modal-backdrop:not([aria-hidden="true"]) [aria-label="Close authentication panel"]')`, 'rapidly reopened auth modal');
+  await delay(300);
+  if (!(await evaluate(`!!document.querySelector('.auth-modal-backdrop:not([aria-hidden="true"]) [aria-label="Close authentication panel"]')`))) throw new Error('Rapid reopen was closed by a stale animation');
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  await waitFor(`!document.querySelector('.auth-modal-backdrop[aria-label="Log in to Udēēsa"]')`, 'Escape closes auth modal');
   await click('[aria-label="Select a location from our catalog"]');
   await waitFor(`!!document.querySelector('.scene-picker-overlay .scene-library-button')`, 'existing catalog');
+  const catalogBefore = await evaluate(`(() => { const header = document.querySelector('.scene-picker-header'), body = document.querySelector('.scene-picker-card > .panel-scroll-content'), style = getComputedStyle(header); return { top: header.getBoundingClientRect().top, separate: header.getBoundingClientRect().bottom <= body.getBoundingClientRect().top + 1, transparent: style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none' }; })()`);
+  if (!catalogBefore.separate || !catalogBefore.transparent) throw new Error('Catalog header is not transparent and separate from scrolling');
+  await evaluate(`document.querySelector('.scene-picker-card > .panel-scroll-content').scrollTop = 400`);
+  if (!(await evaluate(`(() => { const body = document.querySelector('.scene-picker-card > .panel-scroll-content'), header = document.querySelector('.scene-picker-header').getBoundingClientRect(); return body.scrollTop > 0 && Math.abs(header.top - ${catalogBefore.top}) < 1 && header.bottom <= body.getBoundingClientRect().top + 1; })()`))) throw new Error('Catalog content did not scroll independently of its header');
+  await evaluate(`document.querySelector('.scene-picker-card > .panel-scroll-content').scrollTop = 0`);
   if (!(await evaluate(`(() => { const e = document.querySelector('.scene-library-button'); const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`))) throw new Error('Welcome screen blocked the catalog');
-  await evaluate(`[...document.querySelectorAll('.scene-picker-overlay button')].find((button) => button.textContent.trim() === 'Close').click()`);
+  await click('[aria-label="Close scene catalog"]');
   if (!(await evaluate(`document.querySelector('#creation-onboarding-prompt').value === 'a coral reef ecosystem for middle school'`))) throw new Error('Catalog cancellation lost the prompt');
   await evaluate(`document.querySelector('.welcome-prompt input[type=file]').dispatchEvent(new Event('change', { bubbles: true }))`);
   if (!(await evaluate(`document.querySelector('#creation-onboarding-prompt').value === 'a coral reef ecosystem for middle school'`))) throw new Error('Upload cancellation lost the prompt');
@@ -256,7 +302,12 @@ try {
   const reducedFrames = await evaluate('window.__sphereFrames');
   await delay(300);
   if ((await evaluate('window.__sphereFrames')) !== reducedFrames) throw new Error('Reduced-motion sphere animated by default');
-  console.log('PASS: reduced-motion preference pauses the sphere');
+  await click('.welcome-sign-in');
+  await waitFor(`!!document.querySelector('.auth-modal-backdrop:not([aria-hidden="true"])')`, 'reduced-motion auth modal');
+  if (!(await evaluate(`getComputedStyle(document.querySelector('.auth-modal-backdrop')).animationName === 'none'`))) throw new Error('Reduced-motion modal still animates');
+  await click('[aria-label="Close authentication panel"]');
+  await waitFor(`!document.querySelector('.auth-modal-backdrop')`, 'reduced-motion modal close');
+  console.log('PASS: reduced-motion preference pauses the sphere and closes panels without animation events');
 
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await navigate();
@@ -307,6 +358,30 @@ try {
   if (!(await evaluate(`!document.querySelector('[aria-label="Generate"]').disabled`))) throw new Error('Welcome controls failed without canvas support');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: noCanvas.identifier });
   console.log('PASS: welcome controls remain usable without canvas support');
+
+  const directionCheck = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    Math.random = () => 0.25;
+    window.__idlePoints = []; window.__idlePending = false;
+    const clear = CanvasRenderingContext2D.prototype.clearRect;
+    const fill = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.clearRect = function(...args) {
+      if (this.canvas.classList.contains('particle-sphere-canvas')) window.__idlePending = true;
+      return clear.apply(this, args);
+    };
+    CanvasRenderingContext2D.prototype.fillRect = function(x, y, width, height) {
+      if (this.canvas.classList.contains('particle-sphere-canvas') && window.__idlePending && width < 10) {
+        window.__idlePending = false; if (window.__idlePoints.length < 12) window.__idlePoints.push(x);
+      }
+      return fill.call(this, x, y, width, height);
+    };
+  })()` });
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await navigate();
+  await waitFor(`window.__idlePoints?.length >= 8`, 'idle rotation samples');
+  const idlePoints = await evaluate(`window.__idlePoints`);
+  if (!(idlePoints[idlePoints.length - 1] > idlePoints[0])) throw new Error('Front-facing sphere particles did not move right during idle rotation');
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: directionCheck.identifier });
+  console.log('PASS: rendered front-facing particles rotate right during idle motion');
 } finally {
   socket?.close();
   chrome?.kill('SIGTERM');

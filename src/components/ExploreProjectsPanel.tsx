@@ -3,6 +3,7 @@ import type { CloudProjectWithProfile } from '../types/cloudProject';
 import type { ExternalFeaturedExperience } from '../types/externalExperience';
 import { CloseIcon, RefreshIcon } from './icons';
 import ExternalExperienceCardMedia from './ExternalExperienceCardMedia';
+import { usePanelPresence } from './usePanelPresence';
 
 type ExploreProjectsPanelProps = {
   isOpen: boolean;
@@ -72,6 +73,7 @@ function ExploreProjectsPanel({
   onOpenProject,
   onOpenExternalExperience
 }: ExploreProjectsPanelProps) {
+  const panel = usePanelPresence(isOpen, onClose);
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
@@ -123,19 +125,21 @@ function ExploreProjectsPanel({
 
   const totalVisibleExperiences = filteredFeaturedExperiences.length + filteredProjects.length;
 
-  if (!isOpen) {
+  if (!panel.present) {
     return null;
   }
 
   return (
     <div
-      className="auth-modal-backdrop explore-panel-backdrop"
+      ref={panel.rootRef}
+      className={`auth-modal-backdrop explore-panel-backdrop panel-motion${panel.closing ? ' panel-is-exiting' : ''}`}
       role="dialog"
       aria-modal="true"
+      aria-hidden={panel.closing || undefined}
       aria-label="Explore published XR experiences"
       onClick={onClose}
     >
-      <div className="auth-modal-card explore-panel explore-panel-scroll" onClick={(event) => event.stopPropagation()}>
+      <div className="auth-modal-card explore-panel" onClick={(event) => event.stopPropagation()}>
         <div className="auth-modal-header explore-panel-header">
           <div className="auth-modal-heading">
             <p className="auth-modal-kicker">Explore</p>
@@ -166,6 +170,7 @@ function ExploreProjectsPanel({
           </div>
         </div>
 
+        <div className="panel-scroll-content explore-panel-scroll" role="region" aria-label="Explore experiences" tabIndex={0}>
         <div className="explore-panel-toolbar">
           <label className="explore-search-field">
             <span className="sr-only">Search published XR experiences</span>
@@ -339,6 +344,7 @@ function ExploreProjectsPanel({
             ) : null}
           </section>
         ) : null}
+        </div>
       </div>
     </div>
   );

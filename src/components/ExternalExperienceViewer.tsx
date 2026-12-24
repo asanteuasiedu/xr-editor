@@ -1,8 +1,10 @@
 import type { ExternalFeaturedExperience } from '../types/externalExperience';
+import { useRef } from 'react';
 import { CloseIcon } from './icons';
+import { usePanelPresence } from './usePanelPresence';
 
 type ExternalExperienceViewerProps = {
-  experience: ExternalFeaturedExperience;
+  experience: ExternalFeaturedExperience | null;
   onClose: () => void;
 };
 
@@ -10,12 +12,19 @@ function getAudienceLabel(experience: ExternalFeaturedExperience) {
   return experience.targetAudience?.trim() || experience.organization?.trim() || 'Featured Experience';
 }
 
-function ExternalExperienceViewer({ experience, onClose }: ExternalExperienceViewerProps) {
+function ExternalExperienceViewer({ experience: selectedExperience, onClose }: ExternalExperienceViewerProps) {
+  const panel = usePanelPresence(Boolean(selectedExperience), onClose);
+  const previousExperience = useRef<ExternalFeaturedExperience | null>(null);
+  if (selectedExperience) previousExperience.current = selectedExperience;
+  const experience = selectedExperience ?? previousExperience.current;
+  if (!panel.present || !experience) return null;
   return (
     <div
-      className="external-experience-viewer"
+      ref={panel.rootRef}
+      className={`external-experience-viewer panel-motion${panel.closing ? ' panel-is-exiting' : ''}`}
       role="dialog"
       aria-modal="true"
+      aria-hidden={panel.closing || undefined}
       aria-label={experience.title}
       onClick={onClose}
     >

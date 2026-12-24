@@ -556,8 +556,8 @@ select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 42px;
+  height: 42px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 999px;
   background:
@@ -588,10 +588,10 @@ select {
   outline-offset: 2px;
 }
 
-.context-panel-close span {
-  font-size: 1.15rem;
-  line-height: 1;
-  transform: translateY(-1px);
+.context-panel-close svg {
+  width: 19px;
+  height: 19px;
+  pointer-events: none;
 }
 
 .context-panel-save {
@@ -3007,11 +3007,13 @@ select {
   overflow: auto;
 }
 
-.user-profile-panel::-webkit-scrollbar {
+.user-profile-panel::-webkit-scrollbar,
+.user-profile-panel > .panel-scroll-content::-webkit-scrollbar {
   width: 10px;
 }
 
-.user-profile-panel::-webkit-scrollbar-thumb {
+.user-profile-panel::-webkit-scrollbar-thumb,
+.user-profile-panel > .panel-scroll-content::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: rgba(172, 178, 207, 0.28);
 }
@@ -3147,11 +3149,13 @@ select {
   overflow: auto;
 }
 
-.classroom-manager-panel::-webkit-scrollbar {
+.classroom-manager-panel::-webkit-scrollbar,
+.classroom-manager-panel > .panel-scroll-content::-webkit-scrollbar {
   width: 10px;
 }
 
-.classroom-manager-panel::-webkit-scrollbar-thumb {
+.classroom-manager-panel::-webkit-scrollbar-thumb,
+.classroom-manager-panel > .panel-scroll-content::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: rgba(172, 178, 207, 0.28);
 }
@@ -3632,24 +3636,28 @@ select {
   -webkit-overflow-scrolling: touch;
 }
 
+.explore-panel,
 .explore-panel-scroll,
 .explore-panel-scroll * {
   scrollbar-width: thin;
   scrollbar-color: rgba(168, 85, 247, 0.72) rgba(12, 12, 18, 0.55);
 }
 
+.explore-panel::-webkit-scrollbar,
 .explore-panel-scroll::-webkit-scrollbar,
 .explore-panel-scroll *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 
+.explore-panel::-webkit-scrollbar-track,
 .explore-panel-scroll::-webkit-scrollbar-track,
 .explore-panel-scroll *::-webkit-scrollbar-track {
   background: rgba(12, 12, 18, 0.55);
   border-radius: 999px;
 }
 
+.explore-panel::-webkit-scrollbar-thumb,
 .explore-panel-scroll::-webkit-scrollbar-thumb,
 .explore-panel-scroll *::-webkit-scrollbar-thumb {
   background: linear-gradient(180deg, rgba(168, 85, 247, 0.9), rgba(56, 189, 248, 0.6));
@@ -3657,11 +3665,13 @@ select {
   border: 2px solid rgba(12, 12, 18, 0.86);
 }
 
+.explore-panel::-webkit-scrollbar-thumb:hover,
 .explore-panel-scroll::-webkit-scrollbar-thumb:hover,
 .explore-panel-scroll *::-webkit-scrollbar-thumb:hover {
   background: linear-gradient(180deg, rgba(192, 132, 252, 0.98), rgba(34, 211, 238, 0.78));
 }
 
+.explore-panel::-webkit-scrollbar-corner,
 .explore-panel-scroll::-webkit-scrollbar-corner,
 .explore-panel-scroll *::-webkit-scrollbar-corner {
   background: transparent;
@@ -4837,15 +4847,23 @@ select {
   scrollbar-color: rgba(124, 108, 255, 0.72) transparent;
 }
 
-.scene-picker-card::-webkit-scrollbar {
+.scene-picker-card > .panel-scroll-content {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(124, 108, 255, 0.72) transparent;
+}
+
+.scene-picker-card::-webkit-scrollbar,
+.scene-picker-card > .panel-scroll-content::-webkit-scrollbar {
   width: 10px;
 }
 
-.scene-picker-card::-webkit-scrollbar-track {
+.scene-picker-card::-webkit-scrollbar-track,
+.scene-picker-card > .panel-scroll-content::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.scene-picker-card::-webkit-scrollbar-thumb {
+.scene-picker-card::-webkit-scrollbar-thumb,
+.scene-picker-card > .panel-scroll-content::-webkit-scrollbar-thumb {
   border-radius: 999px;
   border: 2px solid transparent;
   background: linear-gradient(180deg, rgba(154, 142, 255, 0.92), rgba(90, 73, 222, 0.88));
@@ -7643,5 +7661,176 @@ select {
   .app-shell-edit .pannellum-shell,
   .app-shell-preview .pannellum-shell {
     border-radius: 0;
+  }
+}
+
+/* Scoped panel motion leaves viewer and hotspot transforms untouched. */
+:is(.app-shell, .auth-modal-backdrop, .scene-picker-overlay, .presentation-overlay, .improve-backdrop, .external-experience-viewer) {
+  --udeesa-motion-fast: 150ms;
+  --udeesa-motion-enter: 250ms;
+  --udeesa-motion-exit: 180ms;
+  --udeesa-motion-screen: 400ms;
+  --udeesa-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --udeesa-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+}
+
+.panel-motion,
+.auth-modal-backdrop:not(.panel-motion),
+.improve-backdrop,
+.external-experience-viewer,
+.analytics-reflection-modal-backdrop {
+  animation: udeesa-backdrop-enter var(--udeesa-motion-enter, 250ms) var(--udeesa-ease-enter, ease-out);
+}
+
+.panel-motion > :is(.auth-modal-card, .scene-picker-card, .analytics-dashboard, .external-experience-shell, .presentation-modal),
+.auth-modal-backdrop:not(.panel-motion) > :is(.auth-modal-card, .analytics-dashboard),
+.improve-backdrop > .improve-panel,
+.external-experience-viewer > .external-experience-shell,
+.analytics-reflection-modal-backdrop > .analytics-reflection-modal {
+  animation: udeesa-modal-enter var(--udeesa-motion-enter, 250ms) var(--udeesa-ease-enter, ease-out);
+}
+
+.panel-motion.panel-is-exiting {
+  pointer-events: none;
+  animation: udeesa-backdrop-exit var(--udeesa-motion-exit, 180ms) var(--udeesa-ease-exit, ease-in) both;
+}
+
+.panel-motion.panel-is-exiting > :is(.auth-modal-card, .scene-picker-card, .analytics-dashboard, .external-experience-shell, .presentation-modal),
+.panel-inner-motion.panel-is-exiting {
+  animation: udeesa-modal-exit var(--udeesa-motion-exit, 180ms) var(--udeesa-ease-exit, ease-in) both;
+}
+
+.analytics-reflection-modal-backdrop.panel-is-exiting {
+  pointer-events: none;
+  animation: udeesa-backdrop-exit var(--udeesa-motion-exit, 180ms) var(--udeesa-ease-exit, ease-in) both;
+}
+
+.panel-drawer-motion {
+  animation: udeesa-drawer-enter var(--udeesa-motion-enter, 250ms) var(--udeesa-ease-enter, ease-out);
+}
+
+.panel-drawer-motion.panel-is-exiting {
+  pointer-events: none;
+  animation: udeesa-drawer-exit var(--udeesa-motion-exit, 180ms) var(--udeesa-ease-exit, ease-in) both;
+}
+
+.scene-revision-refinement {
+  animation: udeesa-floating-enter var(--udeesa-motion-fast, 150ms) var(--udeesa-ease-enter, ease-out);
+}
+
+@keyframes udeesa-backdrop-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes udeesa-backdrop-exit { from { opacity: 1; } to { opacity: 0; } }
+@keyframes udeesa-modal-enter { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes udeesa-modal-exit { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px) scale(0.98); } }
+@keyframes udeesa-drawer-enter { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+@keyframes udeesa-drawer-exit { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(16px); } }
+@keyframes udeesa-floating-enter { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
+
+.panel-header-actions,
+.profile-panel-header-actions {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+:is(.auth-modal-header, .scene-picker-header, .presentation-modal-header, .analytics-dashboard-header,
+  .analytics-reflection-modal-header, .external-experience-header, .improve-header) > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:is(.panel-header-actions, .auth-modal-header, .scene-picker-header, .presentation-modal-header,
+  .analytics-reflection-modal-header, .improve-header) > :is(.panel-icon-action, .profile-icon-action) {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+}
+
+:is(.panel-header-actions, .auth-modal-header, .scene-picker-header, .presentation-modal-header,
+  .analytics-reflection-modal-header, .improve-header) > :is(.panel-icon-action, .profile-icon-action):active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+:is(.explore-panel, .user-profile-panel, .profile-modal-card, .classroom-manager-panel,
+  .analytics-dashboard, .scene-picker-card) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+:is(.explore-panel, .user-profile-panel, .profile-modal-card, .classroom-manager-panel) > .auth-modal-header,
+.analytics-dashboard > .analytics-dashboard-header,
+.scene-picker-card > .scene-picker-header {
+  flex: 0 0 auto;
+  background: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+:is(.explore-panel, .user-profile-panel, .profile-modal-card, .classroom-manager-panel,
+  .analytics-dashboard, .scene-picker-card) > .panel-scroll-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.auth-modal-card > .panel-scroll-content {
+  display: grid;
+  gap: 18px;
+}
+
+.panel-scroll-content:focus-visible {
+  outline: 2px solid rgba(168, 85, 247, 0.9);
+  outline-offset: -2px;
+}
+
+@media (max-height: 420px) {
+  :is(.explore-panel, .user-profile-panel, .profile-modal-card, .classroom-manager-panel,
+    .analytics-dashboard, .scene-picker-card) {
+    overflow: auto;
+  }
+
+  :is(.explore-panel, .user-profile-panel, .profile-modal-card, .classroom-manager-panel,
+    .analytics-dashboard, .scene-picker-card) > .panel-scroll-content {
+    overflow: visible;
+    flex: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .external-experience-header { flex-direction: row; }
+}
+
+@media (max-width: 640px) {
+  .auth-modal-header, .analytics-reflection-modal-header { flex-direction: row; align-items: flex-start; }
+  .context-panel-close { width: 44px; height: 44px; }
+  .auth-modal-header .auth-modal-actions-inline { width: auto; justify-content: flex-end; }
+  :is(.panel-header-actions, .auth-modal-header, .scene-picker-header, .presentation-modal-header,
+    .analytics-reflection-modal-header, .improve-header) > :is(.panel-icon-action, .profile-icon-action) {
+    width: 44px; height: 44px; flex-basis: 44px;
+  }
+  .analytics-dashboard-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .analytics-dashboard-toolbar { display: contents; }
+  .analytics-header-actions { grid-column: 2; grid-row: 1; align-self: start; }
+  .analytics-filter-field { grid-column: 1 / -1; grid-row: 2; }
+  .external-experience-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .external-experience-header > .panel-header-actions { display: contents; }
+  .external-experience-header .panel-icon-action { grid-column: 2; grid-row: 1; }
+  .external-experience-header .panel-header-actions a { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-motion, .panel-motion > :is(.auth-modal-card, .scene-picker-card, .analytics-dashboard, .external-experience-shell, .presentation-modal),
+  .panel-motion.panel-is-exiting, .panel-motion.panel-is-exiting > :is(.auth-modal-card, .scene-picker-card, .analytics-dashboard, .external-experience-shell, .presentation-modal),
+  .panel-inner-motion.panel-is-exiting, .analytics-reflection-modal-backdrop.panel-is-exiting,
+  .panel-drawer-motion, .panel-drawer-motion.panel-is-exiting, .scene-revision-refinement,
+  .auth-modal-backdrop:not(.panel-motion), .auth-modal-backdrop:not(.panel-motion) > :is(.auth-modal-card, .analytics-dashboard),
+  .improve-backdrop, .improve-backdrop > .improve-panel, .external-experience-viewer,
+  .external-experience-viewer > .external-experience-shell, .analytics-reflection-modal-backdrop,
+  .analytics-reflection-modal-backdrop > .analytics-reflection-modal, .presentation-modal, .presentation-overlay-reveal {
+    animation: none;
   }
 }

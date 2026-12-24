@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
 import type {
   ProjectAnalyticsDailyMetric,
   ProjectAnalyticsEvent,
@@ -7,12 +8,13 @@ import type {
 import type { CloudProjectAnalytics } from '../types/cloudProject';
 import { aggregateProjectAnalytics } from '../utils/analyticsAggregation';
 import { CloseIcon, ExportCsvIcon, RefreshIcon } from './icons';
+import { usePanelPresence } from './usePanelPresence';
 
 const ALL_CLASSROOM_FILTER_KEY = '__all__';
 const GENERAL_CLASSROOM_FILTER_KEY = '__general__';
 
 type ProjectAnalyticsDashboardProps = {
-  project: CloudProjectAnalytics;
+  project: CloudProjectAnalytics | null;
   events: ProjectAnalyticsEvent[];
   loading?: boolean;
   error?: string | null;
@@ -163,16 +165,38 @@ function getHeatmapBlobStyle(point: ProjectAnalyticsHeatmapPoint) {
   };
 }
 
-function ProjectAnalyticsDashboard({
+type AnalyticsContentProps = Omit<ProjectAnalyticsDashboardProps, 'project'> & {
+  project: CloudProjectAnalytics;
+  panel: ReturnType<typeof usePanelPresence>;
+};
+
+function ProjectAnalyticsDashboard(props: ProjectAnalyticsDashboardProps) {
+  const { user } = useAuth();
+  const panel = usePanelPresence(Boolean(props.project && user && props.project.user_id === user.id), props.onClose);
+  const previous = useRef<{ userId: string; project: CloudProjectAnalytics; events: ProjectAnalyticsEvent[]; loading?: boolean; error?: string | null } | null>(null);
+  if (previous.current && previous.current.userId !== user?.id) previous.current = null;
+  if (props.project && user && props.project.user_id === user.id) {
+    previous.current = { userId: user.id, project: props.project, events: props.events, loading: props.loading, error: props.error };
+  }
+  if (!panel.present || !user || !previous.current) {
+    if (!panel.present || !user) previous.current = null;
+    return null;
+  }
+  return <AnalyticsDashboardContent {...props} {...previous.current} panel={panel} />;
+}
+
+function AnalyticsDashboardContent({
   project,
   events,
   loading = false,
   error = null,
   onClose,
   onRefresh,
-  onOpenProject
-}: ProjectAnalyticsDashboardProps) {
+  onOpenProject,
+  panel
+}: AnalyticsContentProps) {
   const [isReflectionModalOpen, setIsReflectionModalOpen] = useState(false);
+  const reflectionPanel = usePanelPresence(isReflectionModalOpen, () => setIsReflectionModalOpen(false));
   const [selectedClassroomFilter, setSelectedClassroomFilter] = useState<string>(ALL_CLASSROOM_FILTER_KEY);
   const allSummary = useMemo(
     () => aggregateProjectAnalytics(events, project.project_data),
@@ -257,9 +281,11 @@ function ProjectAnalyticsDashboard({
 
   return (
     <div
-      className="auth-modal-backdrop analytics-dashboard-backdrop"
+      ref={panel.rootRef}
+      className={`auth-modal-backdrop analytics-dashboard-backdrop panel-motion${panel.closing ? ' panel-is-exiting' : ''}`}
       role="dialog"
       aria-modal="true"
+      aria-hidden={panel.closing || undefined}
       aria-label={`${project.title || 'Project'} analytics dashboard`}
       onClick={onClose}
     >
@@ -284,38 +310,41 @@ function ProjectAnalyticsDashboard({
                 ))}
               </select>
             </label>
-            <button
-              type="button"
-              className="panel-icon-action"
-              aria-label={loading ? 'Refreshing analytics' : 'Refresh analytics'}
-              title={loading ? 'Refreshing analytics' : 'Refresh analytics'}
-              onClick={onRefresh}
-              disabled={loading || !onRefresh}
-            >
-              <RefreshIcon aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="panel-icon-action"
-              aria-label="Export analytics CSV"
-              title="Export analytics CSV"
-              onClick={handleExportCsv}
-              disabled={events.length === 0}
-            >
-              <ExportCsvIcon aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="panel-icon-action"
-              aria-label="Close analytics"
-              title="Close analytics"
-              onClick={onClose}
-            >
-              <CloseIcon aria-hidden="true" />
-            </button>
+            <div className="panel-header-actions analytics-header-actions">
+              <button
+                type="button"
+                className="panel-icon-action"
+                aria-label="Export analytics CSV"
+                title="Export analytics CSV"
+                onClick={handleExportCsv}
+                disabled={events.length === 0}
+              >
+                <ExportCsvIcon aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="panel-icon-action"
+                aria-label={loading ? 'Refreshing analytics' : 'Refresh analytics'}
+                title={loading ? 'Refreshing analytics' : 'Refresh analytics'}
+                onClick={onRefresh}
+                disabled={loading || !onRefresh}
+              >
+                <RefreshIcon aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="panel-icon-action"
+                aria-label="Close analytics"
+                title="Close analytics"
+                onClick={onClose}
+              >
+                <CloseIcon aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </header>
 
+        <div className="panel-scroll-content" role="region" aria-label="Analytics content" tabIndex={0}>
         <div className="analytics-dashboard-grid">
           <section className="analytics-hero-card">
             <div className="analytics-hero-media">
@@ -681,13 +710,16 @@ function ProjectAnalyticsDashboard({
             </p>
           </section>
         </div>
+        </div>
 
-        {isReflectionModalOpen ? (
-          <div className="analytics-reflection-modal-backdrop" role="presentation" onClick={() => setIsReflectionModalOpen(false)}>
+        {reflectionPanel.present ? (
+          <div className={`analytics-reflection-modal-backdrop${reflectionPanel.closing ? ' panel-is-exiting' : ''}`} role="presentation" onClick={() => setIsReflectionModalOpen(false)}>
             <div
-              className="analytics-reflection-modal"
+              ref={reflectionPanel.rootRef}
+              className={`analytics-reflection-modal panel-inner-motion${reflectionPanel.closing ? ' panel-is-exiting' : ''}`}
               role="dialog"
               aria-modal="true"
+              aria-hidden={reflectionPanel.closing || undefined}
               aria-label="Reflection responses"
               onClick={(event) => event.stopPropagation()}
             >
@@ -698,10 +730,12 @@ function ProjectAnalyticsDashboard({
                 </div>
                 <button
                   type="button"
-                  className="ui-button ui-button-secondary mini-button"
+                  className="panel-icon-action"
+                  aria-label="Close reflection details"
+                  title="Close reflection details"
                   onClick={() => setIsReflectionModalOpen(false)}
                 >
-                  Close
+                  <CloseIcon aria-hidden="true" />
                 </button>
               </div>
               <div className="analytics-reflection-modal-list">

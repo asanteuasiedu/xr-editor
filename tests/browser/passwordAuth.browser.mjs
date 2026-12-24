@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -13,11 +13,17 @@ const users = Object.fromEntries(['student-a', 'student-b'].map(id => [id, { id,
 const updates = [];
 let recoverCount = 0;
 let passwordUpdateError = null;
+let failNextLogout = false;
 let holdProjectResponse = false;
 let releaseProjectResponse;
 let projectInsertCount = 0;
 let storedProjectContainsInlineImage = false;
 let failNextStorageUpload = false;
+let profileReads = 0;
+let projectReads = 0;
+let analyticsReads = 0;
+let mockSavedProject = null;
+let mockProjectCopies = 1;
 let slowClassroomPanoramaGate = null;
 let slowClassroomPanoramaRequests = 0;
 const storedImages = new Map();
@@ -50,7 +56,10 @@ const fakeAuth = createServer(async (req, res) => {
     res.end(JSON.stringify(user)); return;
   }
   if (url.pathname === '/auth/v1/recover' && req.method === 'POST') { recoverCount++; res.end('{}'); return; }
-  if (url.pathname === '/auth/v1/logout' && req.method === 'POST') { res.end('{}'); return; }
+  if (url.pathname === '/auth/v1/logout' && req.method === 'POST') {
+    if (failNextLogout) { failNextLogout = false; res.statusCode = 503; res.end('{"message":"Mock logout failure"}'); return; }
+    res.end('{}'); return;
+  }
   if (url.pathname === '/auth/v1/token' && req.method === 'POST') {
     res.end(JSON.stringify({ access_token: makeToken('student-a'), refresh_token: 'mock-refresh-a', token_type: 'bearer', expires_in: 3600, user: users['student-a'] })); return;
   }
@@ -73,9 +82,25 @@ const fakeAuth = createServer(async (req, res) => {
     res.end(JSON.stringify({ ...payload, id: '11111111-1111-4111-8111-111111111111', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' })); return;
   }
   if (url.pathname === '/rest/v1/profiles') {
+    if (req.method === 'GET') profileReads++;
     if (!user) { res.end('[]'); return; }
     const profile = { id: `profile-${id}`, user_id: id, email: user.email, display_name: id, organization: null, avatar_url: null, bio: null, profile_type: 'individual', role: 'creator', created_at: user.created_at, updated_at: user.created_at };
     res.end(JSON.stringify(req.method === 'GET' ? [profile] : profile)); return;
+  }
+  if (url.pathname === '/rest/v1/projects' && req.method === 'GET') {
+    projectReads++;
+    const project = mockSavedProject && user?.id === mockSavedProject.user_id ? mockSavedProject : null;
+    const projects = project ? Array.from({ length: mockProjectCopies }, (_, index) => ({
+      ...project, id: index ? `${project.id.slice(0, -2)}${index.toString(16).padStart(2, '0')}` : project.id,
+      title: `Mock experience ${index + 1}`
+    })) : [];
+    res.end(JSON.stringify(url.searchParams.has('id') ? project : projects)); return;
+  }
+  if (url.pathname === '/rest/v1/project_analytics_events' && req.method === 'GET' && mockSavedProject) {
+    analyticsReads++;
+    res.end(JSON.stringify([{ id: 'reflection-event', project_id: mockSavedProject.id, session_id: 'session-1',
+      event_type: 'reflection_submit', scene_name: 'Scene 1', hotspot_title: 'Reflection',
+      response_text: 'A sample reflection.', created_at: '2025-01-01T00:00:00Z' }])); return;
   }
   if (url.pathname.startsWith('/rest/v1/')) { res.end('[]'); return; }
   res.statusCode = 404; res.end('{}');
@@ -119,6 +144,42 @@ try {
   const clickText = text => evaluate(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === ${JSON.stringify(text)}); if (!b) return false; b.click(); return true; })()`);
   const fill = (label, value) => evaluate(`(() => { const l = [...document.querySelectorAll('label')].find(x => x.querySelector('span')?.textContent.trim() === ${JSON.stringify(label)}); const e = l?.querySelector('input'); if (!e) return false; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   const navigate = async url => { await send('Page.navigate', { url }); await waitFor('document.readyState === "complete"', 'page load'); };
+  const checkPanelSurface = async (panelSelector, headerSelector, label, screenshotName) => {
+    await evaluate(`Promise.allSettled(document.querySelector(${JSON.stringify(panelSelector)}).getAnimations().map((animation) => animation.finished)).then(() => true)`);
+    const selectors = JSON.stringify({ panelSelector, headerSelector });
+    const initial = await evaluate(`(() => {
+      const { panelSelector, headerSelector } = ${selectors};
+      const panel = document.querySelector(panelSelector), header = panel?.querySelector(headerSelector);
+      const scroll = panel?.querySelector(':scope > .panel-scroll-content');
+      if (!panel || !header || !scroll) return null;
+      const h = getComputedStyle(header), p = getComputedStyle(panel), before = getComputedStyle(header, '::before'), after = getComputedStyle(header, '::after');
+      if (scroll.scrollHeight <= scroll.clientHeight) {
+        const spacer = document.createElement('div'); spacer.dataset.layoutProbe = 'true'; spacer.style.height = '800px'; scroll.appendChild(spacer);
+      }
+      return { transparent: h.backgroundColor === 'rgba(0, 0, 0, 0)' && h.backgroundImage === 'none' && h.boxShadow === 'none' && h.backdropFilter === 'none' && h.borderTopWidth === '0px',
+        noPseudoSurface: [before, after].every((style) => ['none', 'normal'].includes(style.content) || (style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none')),
+        gradient: p.backgroundImage.includes('gradient'), headerTop: header.getBoundingClientRect().top,
+        separated: header.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().top + 1 };
+    })()`);
+    if (!initial?.transparent || !initial.noPseudoSurface || !initial.gradient || !initial.separated) throw new Error(`${label} header surface is incorrect: ${JSON.stringify(initial)}`);
+    if (screenshotName) {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(`/private/tmp/${screenshotName}-before.png`, Buffer.from(shot.data, 'base64'));
+    }
+    await evaluate(`document.querySelector(${JSON.stringify(panelSelector)}).querySelector(':scope > .panel-scroll-content').scrollTop = 500`);
+    await delay(120);
+    const after = await evaluate(`(() => {
+      const { panelSelector, headerSelector } = ${selectors};
+      const panel = document.querySelector(panelSelector), header = panel.querySelector(headerSelector), scroll = panel.querySelector(':scope > .panel-scroll-content');
+      return { top: header.getBoundingClientRect().top, scrollTop: scroll.scrollTop, separated: header.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().top + 1 };
+    })()`);
+    if (after.scrollTop <= 0 || Math.abs(after.top - initial.headerTop) > 1 || !after.separated) throw new Error(`${label} content does not scroll independently: ${JSON.stringify({ initial, after })}`);
+    if (screenshotName) {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(`/private/tmp/${screenshotName}-after.png`, Buffer.from(shot.data, 'base64'));
+    }
+    await evaluate(`(() => { const scroll = document.querySelector(${JSON.stringify(panelSelector)}).querySelector(':scope > .panel-scroll-content'); scroll.scrollTop = 0; scroll.querySelector('[data-layout-probe]')?.remove(); })()`);
+  };
   const tokenA = makeToken('student-a'); const tokenB = makeToken('student-b');
   const saved = JSON.stringify({ access_token: tokenA, refresh_token: 'mock-refresh-a', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: users['student-a'] });
   const callback = (kind) => `${origin}/#access_token=${tokenB}&refresh_token=mock-refresh-b&expires_in=3600&token_type=bearer&type=${kind}`;
@@ -201,14 +262,56 @@ try {
   const draftA = JSON.stringify(draft('draft-a', 'Private Draft A'));
   const draftB = JSON.stringify(draft('draft-b', 'Private Draft B'));
   const guestDraft = JSON.stringify(draft('draft-guest', 'Guest Draft'));
+  mockSavedProject = { id: '22222222-2222-4222-8222-222222222222', user_id: 'student-a', title: 'Mock analytics project',
+    description: '', status: 'draft', thumbnail_url: null, project_data: JSON.parse(draftA),
+    created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' };
+  mockProjectCopies = 9;
   await evaluate(`(() => { localStorage.setItem('sb-127-auth-token', ${JSON.stringify(saved)}); localStorage.setItem('xr-editor.local-draft.v2:user:student-a:current', 'draft-a'); localStorage.setItem('xr-editor.local-draft.v2:user:student-a:project:draft-a', ${JSON.stringify(draftA)}); localStorage.setItem('xr-editor.local-draft.v2:user:student-b:current', 'draft-b'); localStorage.setItem('xr-editor.local-draft.v2:user:student-b:project:draft-b', ${JSON.stringify(draftB)}); })()`); await send('Page.reload');
   await waitFor(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'Private Draft A'`, 'account A draft restore');
   await evaluate(`(() => { localStorage.setItem('xr-editor.local-draft.v2:guest:current', 'draft-guest'); localStorage.setItem('xr-editor.local-draft.v2:guest:project:draft-guest', ${JSON.stringify(guestDraft)}); })()`);
   await waitFor(`!!document.querySelector('[aria-label="Profile"]')`, 'profile button');
   await evaluate(`document.querySelector('[aria-label="Profile"]').click()`);
   await waitFor(`!!document.querySelector('[aria-label="Edit profile"]')`, 'edit profile');
+  await waitFor(`document.querySelectorAll('.profile-experience-card').length >= 9`, 'mock profile projects');
+  await checkPanelSurface('.user-profile-panel', '.user-profile-panel-header', 'Profile', `xr-profile-${desktop ? 'desktop' : 'mobile'}`);
+  await evaluate(`(() => { const scroll = document.querySelector('.user-profile-panel > .panel-scroll-content'); scroll.focus(); scroll.scrollTop = 0; })()`);
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34, nativeVirtualKeyCode: 34 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34, nativeVirtualKeyCode: 34 });
+  await waitFor(`document.querySelector('.user-profile-panel > .panel-scroll-content').scrollTop > 0`, 'keyboard profile scrolling');
+  await evaluate(`document.querySelector('.user-profile-panel > .panel-scroll-content').scrollTop = 0`);
+  mockProjectCopies = 1;
+  await evaluate(`document.querySelector('[aria-label="Manage classrooms"]').click()`);
+  await waitFor(`!!document.querySelector('[aria-label="Close classroom manager"]')`, 'classroom manager');
+  await checkPanelSurface('.classroom-manager-panel', '.auth-modal-header', 'Classroom manager');
+  await evaluate(`document.querySelector('[aria-label="Close classroom manager"]').click()`);
+  await waitFor(`!document.querySelector('[aria-label="Close classroom manager"]')`, 'classroom manager close');
+  const profileButtonsAligned = await evaluate(`(() => {
+    const refresh = document.querySelector('[aria-label="Refresh projects"]');
+    const close = document.querySelector('[aria-label="Close profile panel"]');
+    const a = refresh.getBoundingClientRect(), b = close.getBoundingClientRect();
+    return a.right <= b.left && Math.abs(a.top - b.top) < 1 && parseFloat(getComputedStyle(close).width) >= ${desktop ? 40 : 44};
+  })()`);
+  if (!profileButtonsAligned) throw new Error('Profile header controls are not aligned or tappable');
+  const priorProjectReads = projectReads;
+  await evaluate(`document.querySelector('[aria-label="Refresh projects"]').click()`);
+  for (let i = 0; i < 50 && projectReads === priorProjectReads; i++) await delay(100);
+  if (projectReads === priorProjectReads) throw new Error('Profile refresh did not reload projects');
   await evaluate(`document.querySelector('[aria-label="Edit profile"]').click()`);
   await waitFor(`!!document.querySelector('.profile-password-section summary')`, 'profile password section');
+  await checkPanelSurface('.profile-modal-card', '.auth-modal-header', 'Account');
+  const accountButtonsAligned = await evaluate(`(() => {
+    const refresh = document.querySelector('[aria-label="Refresh profile"]');
+    const close = document.querySelector('[aria-label="Close account panel"]');
+    const a = refresh.getBoundingClientRect(), b = close.getBoundingClientRect();
+    return a.right <= b.left && Math.abs(a.top - b.top) < 1 && parseFloat(getComputedStyle(close).width) >= ${desktop ? 40 : 44};
+  })()`);
+  if (!accountButtonsAligned) throw new Error('Account header controls are not aligned or tappable');
+  await waitFor(`!!document.querySelector('input[placeholder="How should your name appear?"]:not(:disabled)') && !!document.querySelector('[aria-label="Refresh profile"]:not(:disabled)')`, 'profile ready to refresh');
+  const priorProfileReads = profileReads;
+  await evaluate(`document.querySelector('[aria-label="Refresh profile"]').click()`);
+  for (let i = 0; i < 150 && profileReads === priorProfileReads; i++) await delay(100);
+  if (profileReads === priorProfileReads) throw new Error('Account refresh did not reload the profile');
+  await waitFor(`!!document.querySelector('input[placeholder="How should your name appear?"]:not(:disabled)')`, 'refreshed profile');
   await evaluate(`document.querySelector('.profile-password-section summary').click()`);
   const successfulUpdates = updates.length;
   passwordUpdateError = { code: 'weak_password', status: 422 };
@@ -231,7 +334,37 @@ try {
   const switched = JSON.stringify({ access_token: tokenB, refresh_token: 'mock-refresh-b', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: users['student-b'] });
   const switchAccount = session => evaluate(`(() => { const s = ${JSON.stringify(session)}; localStorage.setItem('sb-127-auth-token', s); const channel = new BroadcastChannel('sb-127-auth-token'); channel.postMessage({ event: 'SIGNED_IN', session: JSON.parse(s) }); setTimeout(() => channel.close(), 100); })()`);
   await evaluate(`document.querySelector('[aria-label="Close account panel"]').click()`);
+  mockSavedProject = { id: '22222222-2222-4222-8222-222222222222', user_id: 'student-a', title: 'Mock analytics project',
+    description: '', status: 'draft', thumbnail_url: null, project_data: JSON.parse(draftA),
+    created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' };
   await evaluate(`document.querySelector('[aria-label="Profile"]').click()`);
+  await waitFor(`!!document.querySelector('[aria-label="View analytics"]')`, 'mock analytics control');
+  await evaluate(`document.querySelector('[aria-label="View analytics"]').click()`);
+  await waitFor(`!!document.querySelector('[aria-label="Refresh analytics"]:not(:disabled)') && [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'View reflections' && !b.disabled)`, 'analytics dashboard');
+  await checkPanelSurface('.analytics-dashboard', '.analytics-dashboard-header', 'Analytics');
+  const analyticsButtonsAligned = await evaluate(`(() => {
+    const refresh = document.querySelector('[aria-label="Refresh analytics"]');
+    const close = document.querySelector('[aria-label="Close analytics"]');
+    const a = refresh.getBoundingClientRect(), b = close.getBoundingClientRect();
+    return a.right <= b.left && Math.abs(a.top - b.top) < 1 && parseFloat(getComputedStyle(close).width) >= ${desktop ? 40 : 44};
+  })()`);
+  if (!analyticsButtonsAligned) throw new Error('Analytics header controls are not aligned or tappable');
+  const priorAnalyticsReads = analyticsReads;
+  await evaluate(`document.querySelector('[aria-label="Refresh analytics"]').click()`);
+  for (let i = 0; i < 50 && analyticsReads === priorAnalyticsReads; i++) await delay(100);
+  if (analyticsReads === priorAnalyticsReads) throw new Error('Analytics refresh did not reload events');
+  await evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'View reflections'); b.focus(); b.click(); })()`);
+  await waitFor(`!!document.querySelector('[aria-label="Reflection responses"]')`, 'nested reflection dialog');
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  await waitFor(`!document.querySelector('[aria-label="Reflection responses"]')`, 'nested reflection close');
+  if (!(await evaluate(`!!document.querySelector('[aria-label="Close analytics"]') && document.activeElement.textContent.trim() === 'View reflections'`))) {
+    throw new Error('Nested Escape closed analytics or failed to restore focus');
+  }
+  await evaluate(`document.querySelector('[aria-label="Close analytics"]').click()`);
+  await waitFor(`!document.querySelector('[aria-label="Close analytics"]')`, 'analytics close');
+  mockSavedProject = null;
+  console.log('PASS: analytics refresh, nested Escape, and focus restoration');
   await waitFor(`!!document.querySelector('[aria-label="Generate 360 image"]')`, 'profile generation control');
   await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/generate-360-scene', requestStage: 'Request' }] });
   await evaluate(`document.querySelector('[aria-label="Generate 360 image"]').click()`);
@@ -271,15 +404,32 @@ try {
   console.log('PASS: direct account switch and refresh preserve separate account drafts');
   await evaluate(`document.querySelector('[aria-label="Profile"]').click()`);
   await waitFor(`!!document.querySelector('[aria-label="Log out"]')`, 'logout control');
+  failNextLogout = true;
   await evaluate(`document.querySelector('[aria-label="Log out"]').click()`);
-  await waitFor(`!!document.querySelector('[aria-label="Sign Up"]')`, 'guest after logout');
-  await waitFor(`[...document.querySelectorAll('.presentation-title')].some(e => e.textContent === 'Guest Draft')`, 'guest draft after logout');
-  if (await evaluate(`!!document.querySelector('input[placeholder="My XR Project"]')`)) throw new Error('Guest has editor controls');
+  await waitFor(`!!document.querySelector('.auth-inline-error')`, 'failed logout error');
+  if (!(await evaluate(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'Private Draft B' && !!document.querySelector('[aria-label="Log out"]')`))) {
+    throw new Error('Failed logout discarded the current session or project');
+  }
+  await evaluate(`window.__obsoleteOnLogout = false; window.__logoutObserver = new MutationObserver(() => { if (document.querySelector('.viewer-empty-message')) window.__obsoleteOnLogout = true; }); window.__logoutObserver.observe(document.body, { childList:true, subtree:true });`);
+  await evaluate(`document.querySelector('[aria-label="Log out"]').click()`);
+  await waitFor(`!!document.querySelector('.welcome-screen') && !!document.querySelector('[aria-label="Sign Up"]')`, 'home after logout');
+  const logoutState = await evaluate(`({ observedEmpty:window.__obsoleteOnLogout, empty:!!document.querySelector('.viewer-empty-message'), editor:!!document.querySelector('input[placeholder="My XR Project"]'), previous:document.body.innerText.includes('Private Draft B'), welcomeClass:document.querySelector('.welcome-screen')?.className, viewerClass:document.querySelector('.viewer-empty-message')?.closest('.panorama-panel')?.className })`);
+  if (logoutState.observedEmpty || logoutState.empty || logoutState.editor || logoutState.previous) throw new Error(`Logout exposed an old project or the obsolete empty state: ${JSON.stringify(logoutState)}`);
+  await delay(800);
+  if (!(await evaluate(`localStorage.getItem('xr-editor.local-draft.v2:guest:project:draft-guest') === ${JSON.stringify(guestDraft)} && localStorage.getItem('xr-editor.local-draft.v2:guest:current') === 'draft-guest'`))) {
+    throw new Error('Logout overwrote the previous guest draft');
+  }
+  await send('Page.reload');
+  await waitFor(`!!document.querySelector('.welcome-screen')`, 'home after logout refresh');
+  if (await evaluate(`!!document.querySelector('.viewer-empty-message') || document.body.innerText.includes('Private Draft B') || document.body.innerText.includes('Guest Draft')`)) throw new Error('Refresh restored a previous project over the home screen');
+  if (!(await evaluate(`localStorage.getItem('xr-editor.local-draft.v2:guest:project:draft-guest') === ${JSON.stringify(guestDraft)}`))) throw new Error('Refreshing the logout home overwrote the guest draft');
   await evaluate(`document.querySelector('[aria-label="Sign Up"]').click()`);
+  await waitFor(`!!document.querySelector('.auth-modal-form')`, 'login after logout');
   await clickText('Already have an account? Log In'); await fill('Email', 'student-a@example.test'); await fill('Password', 'mock-password'); await clickText('Log In');
-  await waitFor(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'Guest Draft'`, 'guest work after login');
+  await waitFor(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'Private Draft A'`, 'account A draft after logout');
   if (!(await evaluate(`JSON.parse(localStorage.getItem('xr-editor.local-draft.v2:user:student-a:project:draft-a') || '{}').name === 'Private Draft A'`))) throw new Error('Guest login overwrote account A earlier draft');
-  console.log('PASS: logout restores guest draft and guest work survives login without overwriting account drafts');
+  if (!(await evaluate(`localStorage.getItem('xr-editor.local-draft.v2:guest:project:draft-guest') === ${JSON.stringify(guestDraft)}`))) throw new Error('Signing in from home overwrote the guest draft');
+  console.log('PASS: failed logout preserves the session; successful logout returns home without overwriting account or guest drafts');
   holdProjectResponse = false;
   failNextStorageUpload = true;
   await evaluate(`document.querySelector('[aria-label="Profile"]').click()`);
@@ -350,6 +500,13 @@ try {
   await waitFor(`document.body.innerText.includes('Saved Opening Scene') && !document.querySelector('.classroom-route-status')`, 'saved opening scene');
   await waitFor(`!!document.querySelector('[data-hotspot-id="opening-zone"]')`, 'saved opening insight zone');
   if (await evaluate(`window.__classroomPlaceholderSeen`)) throw new Error('Classroom showed an editor placeholder during initial loading');
+  await waitFor(`!document.querySelector('.particle-scene-transition') && !!document.querySelector('.pnlm-render-container canvas')`, 'classroom viewer ready');
+  await evaluate(`window.__classroomCanvas = document.querySelector('.pnlm-render-container canvas'); document.querySelector('[data-hotspot-id="opening-zone"]').click()`);
+  await waitFor(`!!document.querySelector('[aria-label="Info hotspot details"]')`, 'classroom insight dialog');
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  await waitFor(`!document.querySelector('[aria-label="Info hotspot details"]')`, 'classroom insight close');
+  if (!(await evaluate(`window.__classroomCanvas === document.querySelector('.pnlm-render-container canvas')`))) throw new Error('Closing an insight reinitialized the classroom panorama');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: observer.identifier });
   console.log('PASS: slow classroom project and panorama show only loading status and preserve the saved opening scene and insight zone');
 
@@ -391,6 +548,15 @@ try {
   await send('Page.reload');
   await waitFor(`document.body.innerText.includes('Classroom Experience')`, 'classroom refresh');
   if (signedMediaRequests < 2) throw new Error('Fresh classroom load did not reauthorize media');
+  await switchAccount(saved);
+  await waitFor(`!!document.querySelector('[aria-label="Profile"]')`, 'signed-in classroom viewer');
+  await evaluate(`document.querySelector('[aria-label="Profile"]').click()`);
+  await waitFor(`!!document.querySelector('[aria-label="Log out"]')`, 'classroom logout control');
+  await evaluate(`document.querySelector('[aria-label="Log out"]').click()`);
+  await waitFor(`!!document.querySelector('[aria-label="Sign Up"]') && document.body.innerText.includes('Classroom Experience')`, 'classroom after logout');
+  if (await evaluate(`location.pathname !== '/classroom/${classroomSlug}' || !!document.querySelector('.welcome-screen') || !!document.querySelector('input[placeholder="My XR Project"]')`)) {
+    throw new Error('Logout disrupted the public classroom route');
+  }
   await navigate(`${origin}/classroom/invalid-classroom`);
   await waitFor(`document.body.innerText.includes('This classroom link is unavailable.')`, 'invalid classroom');
   if (await evaluate(`document.body.innerText.includes('Select or generate a scene') || document.body.innerText.includes('Blank Tour')`)) throw new Error('Unavailable classroom showed editor placeholders');
@@ -402,11 +568,34 @@ try {
   await send('Fetch.disable');
   console.log('PASS: fresh guest classroom loads view-only signed media; invalid and disabled links fail closed');
 
-  await evaluate(`localStorage.clear(); localStorage.setItem('sb-127-auth-token', ${JSON.stringify(saved)})`);
+  const authorDraft = draft('author-draft', 'Author Project');
+  authorDraft.scenes.push({ id: 'author-empty', name: 'Empty Scene', mediaType: 'image', panoramaUrl: '', hotspots: [] });
+  await evaluate(`localStorage.clear(); localStorage.setItem('sb-127-auth-token', ${JSON.stringify(saved)}); localStorage.setItem('xr-editor.local-draft.v2:user:student-a:current', 'author-draft'); localStorage.setItem('xr-editor.local-draft.v2:user:student-a:project:author-draft', ${JSON.stringify(JSON.stringify(authorDraft))})`);
   await navigate(origin);
+  await waitFor(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'Author Project'`, 'author project');
+  await waitFor(`!!document.querySelector('.pnlm-render-container canvas') && !!document.querySelector('[aria-label="Close selected details"]')`, 'author panorama and drawer');
+  await evaluate(`window.__authorCanvas = document.querySelector('.pnlm-render-container canvas'); document.querySelector('[aria-label="Close selected details"]').click()`);
+  await waitFor(`!document.querySelector('.context-panel-stack')`, 'author drawer close');
+  if (!(await evaluate(`window.__authorCanvas === document.querySelector('.pnlm-render-container canvas')`))) throw new Error('Closing the editor drawer reinitialized the panorama');
+  await evaluate(`[...document.querySelectorAll('.edit-rail-button')].find((button) => button.textContent.includes('Scenes')).click()`);
+  await waitFor(`[...document.querySelectorAll('.scene-select')].some((button) => button.textContent.includes('Empty Scene'))`, 'empty scene selection');
+  await evaluate(`[...document.querySelectorAll('.scene-select')].find((button) => button.textContent.includes('Empty Scene')).click()`);
   await waitFor(`document.querySelector('.viewer-empty-message')?.textContent === 'Select or generate a scene'`, 'author empty-scene instructions');
   if (!(await evaluate(`document.querySelector('.viewer-empty-subtext')?.textContent.includes('Start by describing a learning environment')`))) throw new Error('Author empty-scene supporting text changed');
   console.log('PASS: authoring an empty scene still shows the existing instructions');
+
+  await evaluate(`localStorage.removeItem('xr-editor.local-draft.v2:user:student-b:current'); localStorage.removeItem('xr-editor.local-draft.v2:user:student-b:project:draft-b')`);
+  await switchAccount(switched);
+  await waitFor(`!!document.querySelector('#creation-onboarding-prompt') && !!document.querySelector('[aria-label="Profile"]')`, 'signed-in welcome');
+  await evaluate(`(() => { const e = document.querySelector('#creation-onboarding-prompt'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(e, 'private creator prompt'); e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await evaluate(`document.querySelector('[aria-label="Profile"]').click()`);
+  await waitFor(`!!document.querySelector('[aria-label="Log out"]')`, 'welcome logout control');
+  await evaluate(`document.querySelector('[aria-label="Log out"]').click()`);
+  await waitFor(`!!document.querySelector('[aria-label="Sign Up"]') && !!document.querySelector('#creation-onboarding-prompt')`, 'guest welcome after logout');
+  if (await evaluate(`document.querySelector('#creation-onboarding-prompt').value || document.body.innerText.includes('private creator prompt')`)) {
+    throw new Error('A previous account prompt remained visible after logout');
+  }
+  console.log('PASS: profile controls refresh and logout clears a signed-in welcome prompt');
 } finally {
   socket?.close(); chrome?.kill('SIGTERM');
   if (vite.pid) { try { process.kill(-vite.pid, 'SIGTERM'); } catch {} }

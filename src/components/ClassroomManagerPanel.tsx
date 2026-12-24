@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
 import type { SavedProjectSummary } from '../types/cloudProject';
 import type { ProjectClassroom } from '../types/classroom';
 import { getClassroomShareUrl } from '../utils/classroomLinks';
+import { usePanelPresence } from './usePanelPresence';
 import {
   ClassroomsIcon,
   CloseIcon,
@@ -58,7 +60,7 @@ async function copyTextToClipboard(value: string) {
 }
 
 function ClassroomManagerPanel({
-  project,
+  project: selectedProject,
   classrooms,
   loading,
   error = null,
@@ -68,6 +70,16 @@ function ClassroomManagerPanel({
   onToggleActive,
   onDeleteClassroom
 }: ClassroomManagerPanelProps) {
+  const { user } = useAuth();
+  const panel = usePanelPresence(Boolean(selectedProject && user && selectedProject.user_id === user.id), onClose);
+  const previousOwnerRef = useRef(user?.id ?? null);
+  const previousProjectRef = useRef<SavedProjectSummary | null>(null);
+  if (previousOwnerRef.current !== (user?.id ?? null)) {
+    previousOwnerRef.current = user?.id ?? null;
+    previousProjectRef.current = null;
+  }
+  if (selectedProject && user && selectedProject.user_id === user.id) previousProjectRef.current = selectedProject;
+  const project = selectedProject && user && selectedProject.user_id === user.id ? selectedProject : previousProjectRef.current;
   const genericCreateError =
     'Unable to create classroom. Confirm this project is saved to your account and the classroom database migration has been applied.';
   const [classroomName, setClassroomName] = useState('');
@@ -79,7 +91,7 @@ function ClassroomManagerPanel({
   const [activeMutationId, setActiveMutationId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!project) {
+    if (!selectedProject) {
       setClassroomName('');
       setClassroomDescription('');
       setCreateError(null);
@@ -88,7 +100,7 @@ function ClassroomManagerPanel({
       setIsCreating(false);
       setActiveMutationId(null);
     }
-  }, [project]);
+  }, [selectedProject]);
 
   const sortedClassrooms = useMemo(
     () =>
@@ -102,15 +114,17 @@ function ClassroomManagerPanel({
     [classrooms]
   );
 
-  if (!project) {
+  if (!panel.present || !project || !user) {
     return null;
   }
 
   return (
     <div
-      className="auth-modal-backdrop"
+      ref={panel.rootRef}
+      className={`auth-modal-backdrop panel-motion${panel.closing ? ' panel-is-exiting' : ''}`}
       role="dialog"
       aria-modal="true"
+      aria-hidden={panel.closing || undefined}
       aria-label={`Manage classrooms for ${project.title || 'this project'}`}
       onClick={onClose}
     >
@@ -148,6 +162,7 @@ function ClassroomManagerPanel({
           </div>
         </div>
 
+        <div className="panel-scroll-content" role="region" aria-label="Classroom settings" tabIndex={0}>
         <section className="classroom-manager-create">
           <div className="classroom-manager-create-heading">
             <div className="classroom-manager-create-icon" aria-hidden="true">
@@ -363,6 +378,7 @@ function ClassroomManagerPanel({
             </div>
           ) : null}
         </section>
+        </div>
       </div>
     </div>
   );

@@ -14,6 +14,7 @@ import {
   UploadIcon
 } from './icons';
 import type { SavedProjectSummary } from '../types/cloudProject';
+import { usePanelPresence } from './usePanelPresence';
 
 type UserProfilePanelProps = {
   isOpen: boolean;
@@ -92,6 +93,7 @@ function UserProfilePanel({
   onCreateProjectFromPrompt
 }: UserProfilePanelProps) {
   const { user, profile, signOut } = useAuth();
+  const panel = usePanelPresence(isOpen && Boolean(user), onClose);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
@@ -122,12 +124,12 @@ function UserProfilePanel({
     }
   }, [isOpen]);
 
-  if (!isOpen || !user) {
+  if (!panel.present || !user) {
     return null;
   }
 
   return (
-    <div className="auth-modal-backdrop" role="dialog" aria-modal="true" aria-label="Your profile" onClick={onClose}>
+    <div ref={panel.rootRef} className={`auth-modal-backdrop panel-motion${panel.closing ? ' panel-is-exiting' : ''}`} role="dialog" aria-modal="true" aria-hidden={panel.closing || undefined} aria-label="Your profile" onClick={onClose}>
       <div className="auth-modal-card user-profile-panel" onClick={(event) => event.stopPropagation()}>
         <div className="auth-modal-header user-profile-panel-header">
           <div className="auth-modal-heading">
@@ -159,6 +161,7 @@ function UserProfilePanel({
           </div>
         </div>
 
+        <div className="panel-scroll-content" role="region" aria-label="Profile content" tabIndex={0}>
         <section className="profile-hero-card">
           <div className="profile-hero-avatar-wrap">
             {avatarUrl ? (
@@ -489,6 +492,7 @@ function UserProfilePanel({
             </div>
           ) : null}
         </section>
+        </div>
       </div>
     </div>
   );

@@ -7,6 +7,7 @@ import './CreationOnboarding.css';
 
 type CreationOnboardingProps = {
   isAuthenticated: boolean;
+  isReturningHome: boolean;
   isExiting: boolean;
   isObscured: boolean;
   onExitComplete: () => void;
@@ -27,6 +28,7 @@ function prefersReducedMotion() {
 
 function CreationOnboarding({
   isAuthenticated,
+  isReturningHome,
   isExiting,
   isObscured,
   onExitComplete,
@@ -101,7 +103,7 @@ function CreationOnboarding({
   return (
     <div
       ref={screenRef}
-      className={`welcome-screen${isExiting ? ' welcome-screen-exiting' : ''}`}
+      className={`welcome-screen${isExiting ? ' welcome-screen-exiting' : ''}${isReturningHome ? ' welcome-screen-returning' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label="Start creating with Udēēsa"

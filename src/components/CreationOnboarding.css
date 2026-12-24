@@ -18,6 +18,17 @@
   pointer-events: none;
 }
 
+.welcome-screen-returning .welcome-header,
+.welcome-screen-returning .welcome-main,
+.welcome-screen-returning .welcome-footer {
+  animation: welcome-return-home 350ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes welcome-return-home {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .welcome-header {
   position: relative;
   z-index: 2;
@@ -339,4 +350,7 @@
 @media (prefers-reduced-motion: reduce) {
   .welcome-screen { transition: none; }
   .welcome-action, .welcome-motion-toggle { transition: none; }
+  .welcome-screen-returning .welcome-header,
+  .welcome-screen-returning .welcome-main,
+  .welcome-screen-returning .welcome-footer { animation: none; }
 }

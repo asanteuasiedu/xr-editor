@@ -176,7 +176,7 @@ function ParticleSphere({ paused, suspended }: ParticleSphereProps) {
       if (delta >= 0.016) {
         lastFrame = now;
         clock += delta;
-        if (pointerX === null) rotation += 0.1 * delta;
+        if (pointerX === null) rotation -= 0.1 * delta;
         hoverX += (targetX - hoverX) * 0.26;
         hoverY += (targetY - hoverY) * 0.26;
         hover += ((inside ? 1 : 0) - hover) * 0.16;

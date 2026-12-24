@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { CloseIcon } from './icons';
+import { usePanelPresence } from './usePanelPresence';
 
 type AuthModalMode = 'signIn' | 'signUp';
 
@@ -16,6 +17,7 @@ function normalizeEmail(value: string) {
 }
 
 function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
+  const panel = usePanelPresence(isOpen, onClose);
   const { signIn, signUp, requestPasswordReset, isConfigured } = useAuth();
   const [forgotPassword, setForgotPassword] = useState(false);
   const resetRequestRef = useRef(0);
@@ -51,7 +53,7 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
     return 'Authentication needs Supabase environment variables before sign in and sign up can work.';
   }, [forgotPassword, isConfigured, mode]);
 
-  if (!isOpen) {
+  if (!panel.present) {
     return null;
   }
 
@@ -99,7 +101,7 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
   };
 
   return (
-    <div className="auth-modal-backdrop" role="dialog" aria-modal="true" aria-label={modalTitle} onClick={onClose}>
+    <div ref={panel.rootRef} className={`auth-modal-backdrop panel-motion${panel.closing ? ' panel-is-exiting' : ''}`} role="dialog" aria-modal="true" aria-hidden={panel.closing || undefined} aria-label={modalTitle} onClick={onClose}>
       <div className="auth-modal-card" onClick={(event) => event.stopPropagation()}>
         <div className="auth-modal-header">
           <div className="auth-modal-heading">
