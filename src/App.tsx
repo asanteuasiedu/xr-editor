@@ -18,6 +18,7 @@ import Sidebar, { type EditSection } from './components/Sidebar';
 import type { GeneratedRevisionPreview } from './components/SceneRevisionControls';
 import HotspotEditor from './components/HotspotEditor';
 import PanoramaViewer from './components/PanoramaViewer';
+import CollapsibleLearningGoal from './components/CollapsibleLearningGoal';
 import { usePanelPresence } from './components/usePanelPresence';
 import { CloseIcon, EditIcon, PresentIcon } from './components/icons';
 import { useAuth } from './context/AuthContext';
@@ -1637,6 +1638,7 @@ function App() {
     []
   );
   const totalQuestionCount = questionEntries.length;
+  const showAssessmentProgress = Number.isFinite(totalQuestionCount) && totalQuestionCount > 0;
   const answeredQuestionIds = useMemo(
     () => Object.keys(questionResponses).filter((hotspotId) => questionEntryById.has(hotspotId)),
     [questionEntryById, questionResponses]
@@ -4930,14 +4932,12 @@ function App() {
                           <span>{project.scenes.length} scene(s)</span>
                         </div>
                       </div>
-                      <div className="presentation-learning-card">
-                        <p className="presentation-learning-kicker">Learning Goal</p>
-                        <p className="presentation-description">
-                          {project.projectObjective?.trim() ||
-                            project.description?.trim() ||
-                            'Use this scene to guide discussion, observation, and reflection.'}
-                        </p>
-                      </div>
+                      <CollapsibleLearningGoal
+                        key={`${project.id}:${activeAnalyticsProjectId ?? ''}:${activeClassroom?.id ?? ''}:${previewEntryId}`}
+                        description={project.projectObjective?.trim() ||
+                          project.description?.trim() ||
+                          'Use this scene to guide discussion, observation, and reflection.'}
+                      />
                       {isGuestPreviewingUnownedScene && showGuestEditPrompt ? (
                         <div className="preview-hint-card public-view-helper-card">
                           <p>Sign in to edit and save this experience.</p>
@@ -5030,9 +5030,7 @@ function App() {
                             {activeSceneCorrectCount} / {activeSceneQuestionHotspots.length} correct
                           </strong>
                         </div>
-                      ) : (
-                        <p className="presentation-score-empty">No questions in this scene.</p>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 </>
@@ -5263,9 +5261,11 @@ function App() {
                   <p>
                     Insight Zones Found <strong>{discoveredHotspotIds.length} / {totalProgressPoints}</strong>
                   </p>
-                  <p>
-                    Correct Answers <strong>{totalCorrectAnswers} / {totalQuestionCount}</strong>
-                  </p>
+                  {showAssessmentProgress ? (
+                    <p>
+                      Correct Answers <strong>{totalCorrectAnswers} / {totalQuestionCount}</strong>
+                    </p>
+                  ) : null}
                 </div>
               </div>
             ) : null}

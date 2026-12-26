@@ -6107,6 +6107,84 @@ select {
   font-weight: 800;
 }
 
+.learning-goal-viewport {
+  position: relative;
+  min-width: 0;
+  margin-top: 8px;
+  overflow: hidden;
+  transition: height var(--udeesa-motion-enter, 250ms) var(--udeesa-ease-enter, ease-out);
+}
+
+.learning-goal-viewport.is-expanded {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(168, 85, 247, 0.72) transparent;
+}
+
+.learning-goal-viewport:not(.is-expanded) {
+  transition-duration: var(--udeesa-motion-exit, 180ms);
+  transition-timing-function: var(--udeesa-ease-exit, ease-in);
+}
+
+.learning-goal-viewport:focus-visible {
+  outline: 2px solid #c8b9ff;
+  outline-offset: 2px;
+}
+
+.learning-goal-description {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.learning-goal-description.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.learning-goal-measure {
+  position: absolute;
+  inset: 0 0 auto;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.learning-goal-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 4px;
+  min-height: 36px;
+  margin-top: 2px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #ded6ff;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color var(--udeesa-motion-fast, 150ms) ease;
+}
+
+.learning-goal-toggle:hover { color: #ffffff; }
+.learning-goal-toggle:focus-visible { outline: 2px solid #c8b9ff; outline-offset: 3px; }
+.learning-goal-chevron {
+  width: 16px;
+  height: 16px;
+  transition: transform var(--udeesa-motion-enter, 250ms) var(--udeesa-ease-enter, ease-out);
+}
+.learning-goal-chevron.is-expanded { transform: rotate(180deg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .learning-goal-viewport, .learning-goal-viewport:not(.is-expanded), .learning-goal-toggle, .learning-goal-chevron { transition: none; }
+}
+
 .presentation-modal-header h3 {
   margin: 0;
   font-size: 1.18rem;
@@ -7820,6 +7898,11 @@ select {
   .external-experience-header > .panel-header-actions { display: contents; }
   .external-experience-header .panel-icon-action { grid-column: 2; grid-row: 1; }
   .external-experience-header .panel-header-actions a { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+}
+
+@media (min-width: 641px) and (max-width: 980px) {
+  .presentation-meta-overlay { top: auto; bottom: 12px; }
+  .presentation-progress-overlay { top: 88px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
