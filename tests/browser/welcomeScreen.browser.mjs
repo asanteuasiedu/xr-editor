@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { writeFileSync } from 'node:fs';
 import sharp from 'sharp';
+import { checkExplore } from './exploreChecks.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -382,6 +383,9 @@ try {
   if (!(idlePoints[idlePoints.length - 1] > idlePoints[0])) throw new Error('Front-facing sphere particles did not move right during idle rotation');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: directionCheck.identifier });
   console.log('PASS: rendered front-facing particles rotate right during idle motion');
+
+  await checkExplore({ send, navigate, waitFor, click, evaluate });
+  if (consoleErrors.length) throw new Error('Unexpected browser runtime exception');
 } finally {
   socket?.close();
   chrome?.kill('SIGTERM');

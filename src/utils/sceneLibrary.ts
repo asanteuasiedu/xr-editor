@@ -43,3 +43,11 @@ export const SCENE_LIBRARY_ITEMS: SceneLibraryItem[] = [
     panoramaUrl: '/scene-library/The Global Classroom.jpg'
   }
 ];
+
+// Only for preview surfaces. Scene selection still uses the original panoramaUrl.
+export const CATALOG_PREVIEWS = new Map<string, string>([
+  [STARTER_SCENE_PANORAMA_URL, '/explore-previews/catalog/starry-night-moon.webp'],
+  ...SCENE_LIBRARY_ITEMS.map(({ id, panoramaUrl }) =>
+    [panoramaUrl, `/explore-previews/catalog/${id}.webp`] as const
+  )
+]);

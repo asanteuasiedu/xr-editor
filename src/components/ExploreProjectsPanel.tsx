@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { CloudProjectWithProfile } from '../types/cloudProject';
 import type { ExternalFeaturedExperience } from '../types/externalExperience';
+import { resolveExplorePreviewUrl } from '../utils/explorePreview';
 import { CloseIcon, RefreshIcon } from './icons';
 import ExternalExperienceCardMedia from './ExternalExperienceCardMedia';
 import { usePanelPresence } from './usePanelPresence';
@@ -60,6 +61,27 @@ function getInitials(label: string) {
 
 function getExternalAudienceLabel(experience: ExternalFeaturedExperience) {
   return experience.targetAudience?.trim() || experience.organization?.trim() || 'Featured Experience';
+}
+
+function CommunityProjectPreview({ project }: { project: CloudProjectWithProfile }) {
+  const preview = resolveExplorePreviewUrl(project.thumbnail_url);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (!preview || preview === failedUrl) {
+    return (
+      <div className="profile-experience-placeholder" aria-hidden="true">
+        <span>360</span>
+      </div>
+    );
+  }
+  return (
+    <img
+      src={preview}
+      alt={project.title || 'Published experience preview'}
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailedUrl(preview)}
+    />
+  );
 }
 
 function ExploreProjectsPanel({
@@ -296,13 +318,7 @@ function ExploreProjectsPanel({
                         onClick={() => onOpenProject(project)}
                       >
                         <div className="profile-experience-media">
-                          {project.thumbnail_url ? (
-                            <img src={project.thumbnail_url} alt={project.title || 'Published experience preview'} />
-                          ) : (
-                            <div className="profile-experience-placeholder" aria-hidden="true">
-                              <span>360</span>
-                            </div>
-                          )}
+                          <CommunityProjectPreview project={project} />
                           <div className="profile-experience-media-overlay" />
                           <div className="profile-experience-topline">
                             <span className="profile-experience-status profile-experience-status-published">Published</span>
@@ -315,7 +331,7 @@ function ExploreProjectsPanel({
                       </button>
                       <div className="explore-project-creator">
                         {creatorAvatarUrl ? (
-                          <img src={creatorAvatarUrl} alt={`${creatorLabel} avatar`} className="explore-project-avatar" />
+                          <img src={creatorAvatarUrl} alt={`${creatorLabel} avatar`} className="explore-project-avatar" loading="lazy" decoding="async" />
                         ) : (
                           <div className="explore-project-avatar explore-project-avatar-fallback" aria-hidden="true">
                             {getInitials(creatorLabel)}

@@ -11,7 +11,7 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/XLTV1.2%20-%20Lake%20Volta/index.htm',
-    thumbnailUrl: '/featured-thumbnails/xltv-lake-volta.jpg',
+    thumbnailUrl: '/explore-previews/featured/xltv-lake-volta.webp',
     organization: 'Udēēsa',
     location: 'Lake Volta, Ghana',
     tags: ['XLTV1.2', 'Storyworld', 'Immersive Learning'],
@@ -26,7 +26,6 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/The%20Diaspora/index.htm',
-    thumbnailUrl: '/featured-thumbnails/the-diaspora.jpg',
     organization: 'Udēēsa',
     tags: ['Diaspora', 'Culture', 'Heritage'],
     targetAudience: 'XLTV1.2',
@@ -40,7 +39,7 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/iLRN%20-%20XR%20Treasure%20Hunt/index.htm',
-    thumbnailUrl: '/featured-thumbnails/ilrn-xr-treasure-hunt.jpg',
+    thumbnailUrl: '/explore-previews/featured/ilrn-xr-treasure-hunt.webp',
     organization: 'Udēēsa',
     tags: ['iLRN', 'XR', 'Global Studies'],
     targetAudience: 'Global Studies',
@@ -54,7 +53,7 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/The%20Africa%20Center%20-%20Global%20Africa%20Gateway/index.htm',
-    thumbnailUrl: '/featured-thumbnails/africa-center-global-africa-gateway.jpg',
+    thumbnailUrl: '/explore-previews/featured/africa-center-global-africa-gateway.webp',
     organization: 'Udēēsa',
     location: 'New York, New York',
     tags: ['Events', 'Global Africa', 'Culture'],
@@ -69,7 +68,6 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/ADA%20-%20Shea%20Demo/index.htm',
-    thumbnailUrl: '/featured-thumbnails/ada-shea-demo.jpg',
     organization: 'Udēēsa',
     tags: ['Global Studies', 'Agriculture', 'Diaspora'],
     targetAudience: 'Global Studies',
@@ -83,7 +81,7 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/Honnoji%20-%20Yauske/index.htm',
-    thumbnailUrl: '/featured-thumbnails/honnoji-yasuke.jpg',
+    thumbnailUrl: '/explore-previews/featured/honnoji-yasuke.webp',
     organization: 'Udēēsa',
     tags: ['Global Studies', 'History', 'Yasuke'],
     targetAudience: 'Global Studies',
@@ -97,7 +95,7 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/4H%20Applied%20Mathmatics%20Activity/index.htm',
-    thumbnailUrl: '/featured-thumbnails/4h-applied-mathematics.jpg',
+    thumbnailUrl: '/explore-previews/featured/4h-applied-mathematics.webp',
     organization: 'Udēēsa',
     tags: ['STEM', 'Skill Building', 'Workforce Readiness'],
     targetAudience: 'STEM + Skill Building',
@@ -111,7 +109,7 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/Foresight%20-%20Cloud%20Watching/index.htm',
-    thumbnailUrl: '/featured-thumbnails/foresight-cloud-watching.jpg',
+    thumbnailUrl: '/explore-previews/featured/foresight-cloud-watching.webp',
     organization: 'Udēēsa',
     tags: ['STEM', 'Foresight', 'Observation'],
     targetAudience: 'STEM + Skill Building',
@@ -125,7 +123,7 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/RoadBuilder%20-%20Port%20Recon/index.htm',
-    thumbnailUrl: '/featured-thumbnails/roadbuilder-port-recon.jpg',
+    thumbnailUrl: '/explore-previews/featured/roadbuilder-port-recon.webp',
     organization: 'Udēēsa',
     tags: ['STEM', 'Infrastructure', 'Skill Building'],
     targetAudience: 'STEM + Skill Building',
@@ -139,7 +137,7 @@ export const featuredExternalExperiences: ExternalFeaturedExperience[] = [
     provider: 'external',
     experienceUrl:
       'https://storage.googleapis.com/udeesa_experiences/Reginald%20F%20Lewis%20-%20Blacks%20in%20White%20-%20VR/index.htm',
-    thumbnailUrl: '/featured-thumbnails/blacks-in-white-vr.jpg',
+    thumbnailUrl: '/explore-previews/featured/blacks-in-white-vr.webp',
     organization: 'Reginald F. Lewis Museum',
     location: 'Baltimore, Maryland',
     tags: ['Museums', 'Exhibition', 'African American History'],

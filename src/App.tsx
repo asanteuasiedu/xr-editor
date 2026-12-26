@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { CSSProperties, ChangeEvent, ReactNode, SetStateAction } from 'react';
 import Layout from './components/Layout';
 import AuthControls from './components/AuthControls';
@@ -718,6 +718,7 @@ function App() {
   const [cloudProjectsStatus, setCloudProjectsStatus] = useState<CloudProjectsStatus>('idle');
   const [cloudProjectsError, setCloudProjectsError] = useState<string | null>(null);
   const [publishedProjects, setPublishedProjects] = useState<CloudProjectWithProfile[]>([]);
+  const [publishedRefresh, refreshPublishedProjects] = useReducer((count: number) => count + 1, 0);
   const [publishedProjectsLoading, setPublishedProjectsLoading] = useState(false);
   const [publishedProjectsError, setPublishedProjectsError] = useState<string | null>(null);
   const [viewingPublishedProjectId, setViewingPublishedProjectId] = useState<string | null>(null);
@@ -1043,7 +1044,10 @@ function App() {
     setIsMyProjectsModalOpen(false);
   }, []);
 
-  const refreshPublishedProjects = useCallback(async () => {
+  // Each open or refresh owns one feed request. Cleanup also covers opening
+  // a Featured experience, logout, and other paths that dismiss the panel.
+  useLayoutEffect(() => {
+    if (!isExploreOpen) return;
     if (!isSupabaseConfigured) {
       setPublishedProjects([]);
       setPublishedProjectsLoading(false);
@@ -1051,24 +1055,29 @@ function App() {
       return;
     }
 
+    const controller = new AbortController();
+    const { signal } = controller;
     setPublishedProjectsLoading(true);
     setPublishedProjectsError(null);
 
-    try {
-      const projects = await loadPublishedProjects();
-      setPublishedProjects(projects);
-    } catch (error) {
-      setPublishedProjects([]);
-      setPublishedProjectsError(getFriendlyExploreErrorMessage(error));
-    } finally {
-      setPublishedProjectsLoading(false);
-    }
-  }, []);
+    void loadPublishedProjects({ signal })
+      .then((projects) => {
+        if (!signal.aborted) setPublishedProjects(projects);
+      })
+      .catch((error) => {
+        if (signal.aborted) return;
+        setPublishedProjects([]);
+        setPublishedProjectsError(getFriendlyExploreErrorMessage(error));
+      })
+      .finally(() => {
+        if (!signal.aborted) setPublishedProjectsLoading(false);
+      });
+    return () => controller.abort();
+  }, [isExploreOpen, publishedRefresh]);
 
   const handleOpenExplore = useCallback(() => {
     setIsExploreOpen(true);
-    void refreshPublishedProjects();
-  }, [refreshPublishedProjects]);
+  }, []);
 
   const handleCloseExplore = useCallback(() => {
     setIsExploreOpen(false);
@@ -5287,9 +5296,7 @@ function App() {
         loading={publishedProjectsLoading}
         error={publishedProjectsError}
         onClose={handleCloseExplore}
-        onRefresh={() => {
-          void refreshPublishedProjects();
-        }}
+        onRefresh={refreshPublishedProjects}
         onOpenProject={handleOpenPublishedProject}
         onOpenExternalExperience={handleOpenFeaturedExperienceFromExplore}
       />

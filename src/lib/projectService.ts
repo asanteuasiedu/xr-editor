@@ -77,6 +77,7 @@ type PublicCreatorProfileRow = {
 type LoadPublishedProjectsParams = {
   limit?: number;
   search?: string;
+  signal?: AbortSignal;
 };
 
 function isDevelopmentEnvironment() {
@@ -93,22 +94,30 @@ function requireSupabaseClient() {
 
 async function withProjectRequestTimeout<T>(
   request: (signal: AbortSignal) => PromiseLike<T>,
-  timeoutMs: number
+  timeoutMs: number,
+  parentSignal?: AbortSignal
 ): Promise<T> {
+  parentSignal?.throwIfAborted();
   const controller = new AbortController();
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let cancel: (() => void) | undefined;
 
   try {
-    return await Promise.race([
-      Promise.resolve(request(controller.signal)),
-      new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(() => {
-          reject(Object.assign(new Error('Project request timed out.'), { code: 'CLOUD_PROJECT_TIMEOUT' }));
-          controller.abort();
-        }, timeoutMs);
-      })
-    ]);
+    // Settle even when the underlying client ignores its abort signal.
+    const interrupted = new Promise<never>((_, reject) => {
+      cancel = () => {
+        reject(parentSignal?.reason);
+        controller.abort();
+      };
+      parentSignal?.addEventListener('abort', cancel, { once: true });
+      timeoutId = setTimeout(() => {
+        reject(Object.assign(new Error('Project request timed out.'), { code: 'CLOUD_PROJECT_TIMEOUT' }));
+        controller.abort();
+      }, timeoutMs);
+    });
+    return await Promise.race([request(controller.signal), interrupted]);
   } finally {
+    if (cancel) parentSignal?.removeEventListener('abort', cancel);
     if (timeoutId !== undefined) {
       clearTimeout(timeoutId);
     }
@@ -349,12 +358,18 @@ export async function loadPublishedProjects(
   }
 
   const client = requireSupabaseClient();
-  const { data, error } = await client
-    .from('projects')
-    .select('id,user_id,title,description,thumbnail_url,status,created_at,updated_at')
-    .eq('status', 'published')
-    .order('updated_at', { ascending: false })
-    .limit(limit);
+  const { data, error } = await withProjectRequestTimeout(
+    (signal) => client
+      .from('projects')
+      .select('id,user_id,title,description,thumbnail_url,status,created_at,updated_at')
+      .eq('status', 'published')
+      .order('updated_at', { ascending: false })
+      .limit(limit)
+      .abortSignal(signal),
+    PROJECT_LIST_TIMEOUT_MS,
+    params.signal
+  );
+  params.signal?.throwIfAborted();
 
   if (error) {
     console.error('[explore] native published project feed failed', {
@@ -374,10 +389,15 @@ export async function loadPublishedProjects(
 
   if (creatorIds.length > 0) {
     try {
-      const { data: creatorData, error: creatorError } = await client
-        .from('public_creator_profiles')
-        .select('user_id, display_name, organization, avatar_url, bio')
-        .in('user_id', creatorIds);
+      const { data: creatorData, error: creatorError } = await withProjectRequestTimeout(
+        (signal) => client
+          .from('public_creator_profiles')
+          .select('user_id, display_name, organization, avatar_url, bio')
+          .in('user_id', creatorIds)
+          .abortSignal(signal),
+        PROJECT_LIST_TIMEOUT_MS,
+        params.signal
+      );
 
       if (creatorError) {
         console.warn('[explore] could not load creator profile summaries', {
@@ -392,6 +412,7 @@ export async function loadPublishedProjects(
         }
       }
     } catch (creatorProfileError) {
+      params.signal?.throwIfAborted();
       console.warn('[explore] could not load creator profile summaries', {
         message:
           creatorProfileError instanceof Error

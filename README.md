@@ -191,10 +191,18 @@ If database policy rollback is unavoidable, restore the **captured pre-change de
   - they do not expose edit, save, publish, or analytics-owner controls
   - they open in a dedicated external viewer with an iframe when the host allows embedding
   - they always include an **Open in New Tab** fallback because some hosts block iframe embedding
-- Featured external experience thumbnails should be stored in `public/featured-thumbnails` and referenced with `/featured-thumbnails/name.jpg`. Use 16:9 images, ideally `1280x720` or larger.
+- Store a verified Featured source in `public/featured-thumbnails/name.jpg` and set its `thumbnailUrl` in `src/data/featuredExternalExperiences.ts` to `/explore-previews/featured/name.webp`. Omit the field to use the card fallback when a source is unavailable.
 - Featured cards use **Target Audience / Applicability** labels such as `XLTV1.2`, `Global Studies`, `Events`, `STEM + Skill Building`, and `Museums` rather than provider labels.
 - The Scene Library / Catalog can also surface the same featured external experiences in a separate view-only section. Selecting a native catalog scene still applies it to the active panorama as before.
 - Curated external links are defined locally and are not user-submitted. Do not accept arbitrary external URLs without validation and moderation.
+
+### Explore previews and loading
+
+Run `node scripts/generate-explore-previews.mjs` locally with Node 22.18+ to regenerate Featured and catalog derivatives after changing sources. The script uses Sharp to write WebP previews up to 640 pixels wide at quality 82 under `public/explore-previews/`. Keep the generated files with the application. Originals stay at their existing paths for full-resolution viewing.
+
+`resolveExplorePreviewUrl` maps known catalog paths and approved preview URLs to local derivatives. Unknown, private and inline project images use the 360 placeholder. Both project lists omit `project_data`. Explore gives the list and optional creator lookup 15 seconds each. Closing or refreshing cancels the current feed, and creator lookup failures leave the published cards available.
+
+Legacy Base64 values in `thumbnail_url` can still travel in the metadata response. A future database-side projection could return only approved, length-limited preview paths and return null for other values, while preserving existing published-project visibility and stored records.
 
 ### Explore Troubleshooting
 - If Featured Experiences load but native published Udēēsa projects do not, verify the public Explore policy exists:
