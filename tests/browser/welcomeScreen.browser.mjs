@@ -49,7 +49,7 @@ const vite = spawn('npm', ['run', 'dev', '--', '--host', '127.0.0.1', '--port', 
 
 let chrome;
 let socket;
-try {
+async function runChecks() {
   const origin = `http://127.0.0.1:${vitePort}`;
   for (let i = 0; i < 100; i++) {
     try { if ((await fetch(origin)).ok) break; } catch { /* Wait for Vite. */ }
@@ -131,22 +131,56 @@ try {
     element.focus();
   })()`);
   const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  // A canvas resize and ResizeObserver's first delivery both repaint a paused
+  // sphere. Cross a layout/paint boundary before sampling the raw draw count.
+  const settleSphere = async () => {
+    await evaluate(`document.fonts.ready.then(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))`);
+    await waitFor(`(() => {
+      const canvas = document.querySelector('.particle-sphere-canvas');
+      const ratio = Math.min(devicePixelRatio, 1.5);
+      return !document.hidden && canvas.width === Math.round(canvas.clientWidth * ratio) &&
+        canvas.height === Math.round(canvas.clientHeight * ratio);
+    })()`, 'visible sphere at its current layout size');
+  };
 
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
     if (location.search.includes('fresh=1')) localStorage.clear();
     window.__sphereFrames = 0;
+    window.__sphereAnimationDraws = 0;
+    window.__duplicateSphereDraws = 0;
+    let currentFrame = null;
+    let previousFrame = null;
+    const schedule = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => schedule(now => {
+      currentFrame = now;
+      try { callback(now); } finally { currentFrame = null; }
+    });
     const clear = CanvasRenderingContext2D.prototype.clearRect;
     CanvasRenderingContext2D.prototype.clearRect = function(...args) {
-      if (this.canvas.classList.contains('particle-sphere-canvas')) window.__sphereFrames++;
+      if (this.canvas.classList.contains('particle-sphere-canvas')) {
+        window.__sphereFrames++;
+        if (currentFrame !== null) {
+          window.__sphereAnimationDraws++;
+          if (previousFrame === currentFrame) window.__duplicateSphereDraws++;
+          previousFrame = currentFrame;
+        }
+      }
       return clear.apply(this, args);
     };
   })()` });
+  const runExplore = async () => {
+    await checkExplore({ send, navigate, waitFor, click, evaluate });
+    if (consoleErrors.length) throw new Error('Unexpected browser runtime exception');
+  };
+  if (process.argv.includes('--explore-only')) return runExplore();
   await viewport(1440, 900);
   await navigate();
   await waitFor(`!!document.querySelector('.welcome-screen .particle-sphere-canvas')`, 'welcome screen');
   await waitFor(`window.__sphereFrames > 2`, 'particle animation');
+  await waitFor('window.__sphereAnimationDraws >= 3', 'continuous idle animation');
   if (!(await evaluate(`document.querySelector('.welcome-brand-logo')?.getAttribute('src') === '/branding/udeesa-logo.png'`))) throw new Error('Existing logo was not used');
   if (!(await evaluate(`document.querySelector('.welcome-description')?.textContent.includes('Generate spatial learning environments')`))) throw new Error('Welcome copy is missing');
   if (!(await evaluate(`document.querySelector('[aria-label="Generate"]').disabled`))) throw new Error('Empty prompt should not submit');
@@ -191,10 +225,12 @@ try {
   await click('[aria-label="Pause animation"]');
   await waitFor(`!!document.querySelector('[aria-label="Resume animation"]')`, 'paused control');
   await delay(600);
+  await settleSphere();
   const pausedFrames = await evaluate('window.__sphereFrames');
   await delay(500);
   const laterPausedFrames = await evaluate('window.__sphereFrames');
   if (laterPausedFrames !== pausedFrames) throw new Error(`Paused sphere kept animating (${pausedFrames} -> ${laterPausedFrames})`);
+  console.log(`Paused sphere: ${pausedFrames} -> ${laterPausedFrames} draws over 500ms`);
   await fillPrompt('a coral reef ecosystem');
   await evaluate(`window.__originalSphere = document.querySelector('.particle-sphere-canvas'); true`);
   await fillPrompt('a coral reef ecosystem for middle school');
@@ -231,9 +267,11 @@ try {
   await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await send('Emulation.setTouchEmulationEnabled', { enabled: false });
   if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Touch interaction did not affect the sphere');
+  const beforeResume = await evaluate('window.__sphereAnimationDraws');
   await click('[aria-label="Resume animation"]');
   await delay(300);
   if ((await evaluate('window.__sphereFrames')) <= pausedFrames) throw new Error('Sphere did not resume');
+  await waitFor(`window.__sphereAnimationDraws >= ${beforeResume + 3}`, 'resumed animation frames');
   await evaluate(`Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'))`);
   await delay(200);
   const hiddenFrames = await evaluate('window.__sphereFrames');
@@ -292,6 +330,7 @@ try {
   const framesAfterUnmount = await evaluate('window.__sphereFrames');
   await delay(350);
   if ((await evaluate('window.__sphereFrames')) !== framesAfterUnmount) throw new Error('Sphere continued animating after unmount');
+  if (await evaluate('window.__duplicateSphereDraws')) throw new Error('Multiple sphere draws in a single animation frame');
   if (generationRequests.length !== 2 || generationRequests.some((request) => request.prompt !== 'a coral reef ecosystem for middle school')) throw new Error('Unexpected generation request');
   await send('Fetch.disable');
   console.log('PASS: mocked generation failure/retry, guest preview, fade, and animation cleanup');
@@ -300,9 +339,13 @@ try {
   await navigate();
   await waitFor(`!!document.querySelector('[aria-label="Resume animation"]')`, 'reduced motion');
   await delay(200);
+  await settleSphere();
   const reducedFrames = await evaluate('window.__sphereFrames');
   await delay(300);
-  if ((await evaluate('window.__sphereFrames')) !== reducedFrames) throw new Error('Reduced-motion sphere animated by default');
+  const laterReducedFrames = await evaluate('window.__sphereFrames');
+  if (laterReducedFrames !== reducedFrames) throw new Error('Reduced-motion sphere animated by default');
+  if (await evaluate('window.__sphereAnimationDraws !== 0')) throw new Error('Reduced motion started an animation loop');
+  console.log(`Reduced motion: ${reducedFrames} -> ${laterReducedFrames} draws over 300ms, zero animation draws`);
   await click('.welcome-sign-in');
   await waitFor(`!!document.querySelector('.auth-modal-backdrop:not([aria-hidden="true"])')`, 'reduced-motion auth modal');
   if (!(await evaluate(`getComputedStyle(document.querySelector('.auth-modal-backdrop')).animationName === 'none'`))) throw new Error('Reduced-motion modal still animates');
@@ -384,8 +427,11 @@ try {
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: directionCheck.identifier });
   console.log('PASS: rendered front-facing particles rotate right during idle motion');
 
-  await checkExplore({ send, navigate, waitFor, click, evaluate });
-  if (consoleErrors.length) throw new Error('Unexpected browser runtime exception');
+  await runExplore();
+}
+
+try {
+  await runChecks();
 } finally {
   socket?.close();
   chrome?.kill('SIGTERM');

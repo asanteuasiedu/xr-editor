@@ -1,0 +1,358 @@
+.auth-modal-card.explore-panel {
+  height: min(92dvh, 980px);
+  max-height: calc(100dvh - 32px);
+  gap: 0;
+  padding: clamp(16px, 2.6vw, 32px);
+}
+
+.explore-panel .explore-panel-header {
+  margin: 0;
+}
+
+.explore-panel-header h2 {
+  letter-spacing: -0.035em;
+}
+
+.explore-panel-header .auth-modal-copy {
+  font-size: 0.92rem;
+}
+
+/* Reserve the same transparent space during loading, refresh and idle. */
+.explore-load-status {
+  flex: none;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+}
+
+.explore-stream {
+  --stream-height: 88px;
+  pointer-events: none;
+  width: min(85%, 420px);
+  display: flex;
+  align-items: center;
+  overflow: clip;
+  margin-inline: auto;
+}
+
+.explore-stream[data-compact] {
+  width: min(85%, 300px);
+  --stream-height: 40px;
+}
+
+.explore-particle-bar {
+  display: block;
+  pointer-events: none;
+  width: 100%;
+  height: var(--stream-height);
+  background:
+    linear-gradient(90deg, transparent, #897bff75 30%, #faf1ff8c, #58dbff75 70%, transparent) center / 100% 1px no-repeat,
+    radial-gradient(ellipse closest-side, #7343ff42, #5522bd16 65%, transparent);
+}
+
+.explore-particle-bar[data-fallback] {
+  background:
+    radial-gradient(circle, #faf1ff 1px, transparent 2px) center / 43px 100%,
+    radial-gradient(circle, #58dbff 1px, transparent 2px) center 44% / 23px 11px repeat-x,
+    radial-gradient(circle, #bb72ff 1px, transparent 2px) center 57% / 17px 13px repeat-x,
+    radial-gradient(ellipse closest-side, #7343ff50, transparent);
+  mask-image: linear-gradient(90deg, transparent, black 20% 80%, transparent);
+}
+
+.explore-refresh[data-state] {
+  color: #88edff;
+  border-color: #60dfff80;
+}
+
+.explore-refresh[data-state="done"] {
+  color: #95f2da;
+  border-color: #95f2da80;
+}
+
+.explore-refresh[aria-disabled="true"] {
+  cursor: progress;
+}
+
+.explore-panel button:focus-visible,
+.explore-panel .explore-search-field input:focus-visible {
+  outline: 2px solid #bbacff;
+  outline-offset: 2px;
+}
+
+.explore-panel > .explore-panel-scroll {
+  container-type: inline-size;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  padding: 4px 8px 6px 4px;
+  margin: 0 -8px -6px -4px;
+  scrollbar-gutter: stable;
+}
+
+.explore-panel .explore-panel-toolbar {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.explore-panel .explore-search-field {
+  position: relative;
+  min-width: 0;
+}
+
+.explore-search-field svg {
+  position: absolute;
+  top: 50%;
+  left: 15px;
+  transform: translateY(-50%);
+  color: #bfbbdb;
+  pointer-events: none;
+}
+
+.explore-panel .explore-search-field input {
+  min-width: 0;
+  padding-left: 45px;
+  border-radius: 14px;
+  background: #ffffff0a;
+}
+
+.explore-result-count {
+  color: #ccc6e4;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.explore-grid-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 16px;
+  font-size: 1.14rem;
+  letter-spacing: -0.015em;
+}
+
+.explore-grid-heading svg {
+  flex: none;
+  color: #ba9aff;
+}
+
+.explore-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(16px, 2cqi, 24px);
+  align-items: stretch;
+}
+
+.explore-card {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  gap: 0;
+  border: 1px solid #c2c4ff26;
+  border-radius: 20px;
+  background: #ffffff09;
+  overflow-wrap: anywhere;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.explore-card .explore-card-preview {
+  flex: none;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: 19px 19px 0 0;
+  box-shadow: none;
+}
+
+.explore-card-badges {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.explore-card-badges span {
+  border: 1px solid #ffffff38;
+  border-radius: 20px;
+  padding: 5px 10px;
+  background: #0c0c20cc;
+  color: white;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.external-experience-fallback + .explore-card-badges {
+  display: none;
+}
+
+.explore-card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+}
+
+.explore-card-body h4,
+.explore-card-body p {
+  margin: 0;
+}
+
+.explore-card .profile-experience-card-button {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: #faf9ff;
+  font-size: 1.08rem;
+  line-height: 1.28;
+  letter-spacing: -0.018em;
+  overflow-wrap: anywhere;
+}
+
+/* One keyboard target per card, with the media and text in its hit area. */
+.explore-card .profile-experience-card-button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: 19px;
+}
+
+.explore-card .profile-experience-card-button:focus-visible {
+  outline: none;
+}
+
+.explore-card .profile-experience-card-button:focus-visible::after {
+  outline: 2px solid #bbacff;
+  outline-offset: 2px;
+}
+
+.explore-card .profile-experience-card-button svg {
+  flex: none;
+  color: #c0b3ff;
+}
+
+.explore-card .profile-experience-card-button:disabled {
+  cursor: progress;
+}
+
+.explore-card-byline,
+.explore-card-topics {
+  color: #b8b9d1;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.explore-card-body p {
+  color: #d4d5e6;
+  font-size: 0.88rem;
+  line-height: 1.48;
+}
+
+.explore-card-topics {
+  margin-top: auto;
+  padding-top: 6px;
+  color: #c2b3ff;
+}
+
+.explore-card .explore-project-avatar {
+  flex: none;
+}
+
+.explore-retry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #ffd9cc;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.explore-retry button {
+  flex: none;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  padding: 10px;
+  color: #c6bbff;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+@container (width < 900px) {
+  .explore-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container (width < 560px) {
+  .explore-cards { grid-template-columns: minmax(0, 1fr); }
+  .explore-stream { --stream-height: 68px; }
+  .explore-card-body { padding: 16px; }
+  .explore-grid-heading { font-size: 1.02rem; }
+}
+
+@container (max-width: 355px) {
+  .explore-result-count { position: absolute; clip-path: inset(50%); }
+}
+
+@media (max-width: 640px) {
+  .explore-panel-header h2 { font-size: 1.3rem; }
+  .explore-panel-header .auth-modal-copy { display: none; }
+}
+
+@media (hover: hover) {
+  .explore-card:hover {
+    border-color: #ab95ff9c;
+    background-color: #a18bff14;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .explore-panel-scroll:not([data-searched]) .explore-card {
+    animation: explore-card-in var(--udeesa-motion-enter) var(--udeesa-ease-enter) backwards;
+  }
+
+  .explore-card:focus-within { opacity: 1 !important; transform: none !important; }
+  .explore-particle-bar { animation: explore-particles-in var(--udeesa-motion-enter) var(--udeesa-ease-enter); }
+  .explore-stream[data-finishing] .explore-particle-bar {
+    animation: explore-particles-out var(--udeesa-motion-enter) var(--udeesa-ease-exit) both;
+  }
+  .explore-panel-scroll .explore-stream {
+    animation: explore-make-space var(--udeesa-motion-enter) var(--udeesa-ease-enter);
+  }
+  .explore-panel-scroll .explore-stream[data-finishing] {
+    animation: explore-release-space var(--udeesa-motion-enter) var(--udeesa-ease-enter) both;
+  }
+}
+
+@keyframes explore-card-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes explore-make-space {
+  from { max-height: 0; }
+  to { max-height: var(--stream-height); }
+}
+
+@keyframes explore-release-space {
+  from { max-height: var(--stream-height); }
+  to { max-height: 0; }
+}
+
+@keyframes explore-particles-in {
+  from { opacity: 0; transform: scale(0.9, 1.4); }
+}
+
+@keyframes explore-particles-out {
+  40% { opacity: 0.85; transform: scale(0.94, 0.54); }
+  to { opacity: 0; transform: scale(1.08, 1.2); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .explore-card, .explore-card .external-experience-card-thumbnail { transition: none; }
+  .explore-card:hover .external-experience-card-thumbnail { transform: none; }
+}

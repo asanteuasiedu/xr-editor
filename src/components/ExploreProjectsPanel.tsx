@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CloudProjectWithProfile } from '../types/cloudProject';
 import type { ExternalFeaturedExperience } from '../types/externalExperience';
 import { resolveExplorePreviewUrl } from '../utils/explorePreview';
-import { CloseIcon, RefreshIcon } from './icons';
+import { CloseIcon, CompassIcon, RefreshIcon, SparklesIcon } from './icons';
 import ExternalExperienceCardMedia from './ExternalExperienceCardMedia';
+import ExploreParticleBar from './ExploreParticleBar';
 import { usePanelPresence } from './usePanelPresence';
+import './ExploreProjectsPanel.css';
 
 type ExploreProjectsPanelProps = {
   isOpen: boolean;
@@ -84,6 +86,45 @@ function CommunityProjectPreview({ project }: { project: CloudProjectWithProfile
   );
 }
 
+type ExperienceCardProps = {
+  index: number;
+  title: string;
+  preview: ReactNode;
+  audience?: string;
+  children: ReactNode;
+  onOpen: () => void;
+  disabled?: boolean;
+};
+
+function ExperienceCard({ index, title, preview, audience, children, onOpen, disabled }: ExperienceCardProps) {
+  return (
+    <article
+      className={`explore-card ${audience ? 'external-experience-card' : 'explore-project-card'}`}
+      style={{ animationDelay: `${Math.min(index, 5) * 42}ms` }}
+      role="listitem"
+    >
+      <div className="profile-experience-media explore-card-preview">
+        {preview}
+        <div className="explore-card-badges">
+          <span>{audience ? 'Featured' : 'Published'}</span>
+          {audience && <span>{audience}</span>}
+        </div>
+      </div>
+      <div className="explore-card-body">
+        <h4>
+          <button type="button" className="profile-experience-card-button" onClick={onOpen} disabled={disabled}>
+            <span><span className="sr-only">Open experience </span>{title}</span>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 19 19 5M6 5h13v13" />
+            </svg>
+          </button>
+        </h4>
+        {children}
+      </div>
+    </article>
+  );
+}
+
 function ExploreProjectsPanel({
   isOpen,
   projects,
@@ -96,13 +137,35 @@ function ExploreProjectsPanel({
   onOpenExternalExperience
 }: ExploreProjectsPanelProps) {
   const panel = usePanelPresence(isOpen, onClose);
-  const [searchQuery, setSearchQuery] = useState('');
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  // Once filtering starts, remounting a match should not replay its entrance.
+  const [search, setSearch] = useState<string | null>(null);
+  const searchQuery = search ?? '';
+  const [action, setAction] = useState<'refresh' | 'open' | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
-      setSearchQuery('');
+      setSearch(null);
+      setAction(null);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (loading || !action) return;
+    if (error || action === 'open') {
+      setAction(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setAction(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [action, loading, error]);
+
+  const refreshPending = loading && action === 'refresh';
+  const refresh = () => {
+    if (refreshPending) return;
+    setAction('refresh');
+    onRefresh();
+  };
 
   const filteredProjects = useMemo(() => {
     const trimmedQuery = searchQuery.trim().toLowerCase();
@@ -146,6 +209,14 @@ function ExploreProjectsPanel({
   }, [featuredExperiences, searchQuery]);
 
   const totalVisibleExperiences = filteredFeaturedExperiences.length + filteredProjects.length;
+  const opening = loading && action === 'open';
+  const refreshing = loading && !opening && (refreshPending || projects.length > 0);
+  const initialLoad = loading && !refreshing && !opening;
+  const refreshed = !loading && !error && action === 'refresh';
+  const status = opening ? 'Opening experience…'
+    : refreshing ? 'Refreshing experiences…'
+    : initialLoad ? 'Loading experiences…'
+    : refreshed ? 'Experiences refreshed' : '';
 
   if (!panel.present) {
     return null;
@@ -164,7 +235,6 @@ function ExploreProjectsPanel({
       <div className="auth-modal-card explore-panel" onClick={(event) => event.stopPropagation()}>
         <div className="auth-modal-header explore-panel-header">
           <div className="auth-modal-heading">
-            <p className="auth-modal-kicker">Explore</p>
             <h2>Explore XR Experiences</h2>
             <p className="auth-modal-copy">
               Discover published immersive learning experiences from the Udēēsa community.
@@ -172,13 +242,21 @@ function ExploreProjectsPanel({
           </div>
           <div className="auth-modal-actions-inline panel-header-actions">
             <button
+              ref={refreshButton}
               type="button"
-              className="profile-icon-action"
+              className="profile-icon-action explore-refresh"
               aria-label="Refresh published experiences"
               title="Refresh published experiences"
-              onClick={onRefresh}
+              data-state={refreshed ? 'done' : loading && !opening ? 'loading' : undefined}
+              disabled={opening}
+              aria-disabled={refreshPending || opening}
+              onClick={refresh}
             >
-              <RefreshIcon aria-hidden="true" />
+              {refreshed ? (
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m4 12 5 5L20 6" />
+                </svg>
+              ) : <RefreshIcon aria-hidden="true" />}
             </button>
             <button
               type="button"
@@ -192,143 +270,100 @@ function ExploreProjectsPanel({
           </div>
         </div>
 
-        <div className="panel-scroll-content explore-panel-scroll" role="region" aria-label="Explore experiences" tabIndex={0}>
-        <div className="explore-panel-toolbar">
-          <label className="explore-search-field">
-            <span className="sr-only">Search published XR experiences</span>
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder="Search by title, creator, or organization"
-            />
-          </label>
-          <span className="profile-experience-count">{totalVisibleExperiences}</span>
+        <div className="explore-load-status">
+          <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{status}</span>
+          {isOpen && !error && !initialLoad && <ExploreParticleBar active={refreshing || opening} compact />}
+          {error && (
+            <div className="explore-retry" role="alert">
+              <span>{error} {projects.length ? 'Select the experience again to retry.' : 'Featured experiences are still available.'}</span>
+              {!projects.length && <button type="button" onClick={() => {
+                refreshButton.current?.focus({ preventScroll: true });
+                refresh();
+              }}>Retry feed</button>}
+            </div>
+          )}
         </div>
 
-        {loading ? (
-          <p className="auth-modal-status auth-modal-status-success" role="status" aria-live="polite">
-            Loading published experiences...
-          </p>
-        ) : null}
+        <div className="panel-scroll-content explore-panel-scroll" role="region" aria-label="Explore experiences" aria-busy={loading} data-searched={search !== null || undefined} tabIndex={0}>
+          <div>
+            <div className="explore-panel-toolbar">
+              <label className="explore-search-field">
+                <svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" fill="none" aria-hidden="true">
+                  <circle cx="10.5" cy="10.5" r="7" /><path d="m16 16 5 5" />
+                </svg>
+                <span className="sr-only">Search published XR experiences</span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Search experiences"
+                />
+              </label>
+              <span className="explore-result-count">{totalVisibleExperiences} {totalVisibleExperiences === 1 ? 'experience' : 'experiences'}</span>
+            </div>
 
-        {!loading && !error && totalVisibleExperiences === 0 ? (
-          <div className="explore-empty-state">
-            <h3>
-              {projects.length === 0 && featuredExperiences.length === 0
-                ? 'No featured or published experiences yet.'
-                : 'No experiences match that search.'}
-            </h3>
-            <p>
-              {projects.length === 0 && featuredExperiences.length === 0
-                ? 'Featured experiences and published community projects will appear here as they become available.'
-                : 'Try a different title, creator name, or organization.'}
-            </p>
+            {isOpen && !error && !refreshing && !opening && <ExploreParticleBar active={initialLoad} />}
           </div>
-        ) : null}
 
-        {filteredFeaturedExperiences.length > 0 ? (
-          <section className="featured-experience-section">
-            <div className="explore-section-header">
-              <div>
-                <p className="auth-modal-kicker">Featured</p>
-                <h3>Featured Experiences</h3>
-              </div>
+          {!loading && !error && totalVisibleExperiences === 0 ? (
+            <div className="explore-empty-state">
+              <h3>
+                {projects.length === 0 && featuredExperiences.length === 0
+                  ? 'No featured or published experiences yet.'
+                  : 'No experiences match that search.'}
+              </h3>
+              <p>
+                {projects.length === 0 && featuredExperiences.length === 0
+                  ? 'Featured experiences and published community projects will appear here as they become available.'
+                  : 'Try a different title, creator name, or organization.'}
+              </p>
             </div>
-            <div className="profile-experience-grid featured-experience-grid" role="list">
-              {filteredFeaturedExperiences.map((experience) => (
-                <article key={experience.id} className="profile-experience-card external-experience-card" role="listitem">
-                  <button
-                    type="button"
-                    className="profile-experience-card-button"
-                    onClick={() => onOpenExternalExperience(experience)}
+          ) : null}
+
+          {filteredFeaturedExperiences.length > 0 && (
+            <section>
+              <h3 className="explore-grid-heading"><SparklesIcon aria-hidden="true" />Featured Experiences</h3>
+              <div className="explore-cards featured-experience-grid" role="list">
+                {filteredFeaturedExperiences.map((experience, index) => (
+                  <ExperienceCard
+                    key={experience.id}
+                    index={index}
+                    title={experience.title}
+                    audience={getExternalAudienceLabel(experience)}
+                    preview={<ExternalExperienceCardMedia experience={experience} audienceLabel={getExternalAudienceLabel(experience)} />}
+                    onOpen={() => onOpenExternalExperience(experience)}
                   >
-                    <div className="profile-experience-media external-experience-card-media">
-                      <ExternalExperienceCardMedia
-                        experience={experience}
-                        audienceLabel={getExternalAudienceLabel(experience)}
-                      />
-                      <div className="profile-experience-media-overlay" />
-                      <div className="profile-experience-topline">
-                        <span className="profile-experience-status profile-experience-status-published">Featured</span>
-                        <span className="profile-experience-status profile-experience-status-draft">
-                          {getExternalAudienceLabel(experience)}
-                        </span>
-                      </div>
-                      <div className="profile-experience-card-copy">
-                        <strong>{experience.title}</strong>
-                        <span>{experience.organization || experience.location || 'Curated external experience'}</span>
-                      </div>
+                    <div className="explore-card-byline">
+                      {[experience.organization || 'Featured external experience', experience.location].filter(Boolean).join(' · ')}
                     </div>
-                  </button>
-                  <div className="explore-project-creator-copy external-experience-copy">
-                    <strong>{experience.organization || 'Featured external experience'}</strong>
-                    <span>{experience.description || 'View-only immersive experience hosted outside the Udēēsa editor.'}</span>
-                  </div>
-                  <div className="explore-project-meta">
-                    {experience.location ? <span>{experience.location}</span> : null}
-                    {experience.tags?.slice(0, 2).map((tag) => <span key={tag}>{tag}</span>)}
-                  </div>
-                  <button
-                    type="button"
-                    className="ui-button ui-button-secondary mini-button"
-                    onClick={() => onOpenExternalExperience(experience)}
-                  >
-                    Open Experience
-                  </button>
-                </article>
-              ))}
-            </div>
-          </section>
-        ) : null}
+                    <p>{experience.description || 'View-only immersive experience hosted outside the Udēēsa editor.'}</p>
+                    <div className="explore-card-topics">{experience.tags?.slice(0, 2).join(' · ')}</div>
+                  </ExperienceCard>
+                ))}
+              </div>
+            </section>
+          )}
 
-        {!loading || filteredProjects.length > 0 || error ? (
-          <section className="featured-experience-section">
-            <div className="explore-section-header">
-              <div>
-                <p className="auth-modal-kicker">Community</p>
-                <h3>Published Community Experiences</h3>
-              </div>
-            </div>
-            {error ? (
-              <div className="explore-empty-state">
-                <h3>Published community experiences could not be loaded right now.</h3>
-                <p>
-                  Featured experiences are still available while the native published-project feed is unavailable.
-                </p>
-              </div>
-            ) : null}
-            {!loading && !error && filteredProjects.length === 0 ? (
-              <div className="explore-empty-state">
-                <h3>No published community experiences yet.</h3>
-                <p>Published Udēēsa projects will appear here once creators share them.</p>
-              </div>
-            ) : null}
-            {!loading && filteredProjects.length > 0 ? (
-              <div className="profile-experience-grid explore-project-grid" role="list">
-                {filteredProjects.map((project) => {
+          {filteredProjects.length > 0 && (
+            <section>
+              <h3 className="explore-grid-heading"><CompassIcon aria-hidden="true" />Published Community Experiences</h3>
+              <div className="explore-cards explore-project-grid" role="list">
+                {filteredProjects.map((project, index) => {
                   const creatorLabel = getCreatorLabel(project);
-                  const creatorAvatarUrl = project.creator_profile?.avatar_url?.trim() || null;
+                  const creatorAvatarUrl = project.creator_profile?.avatar_url?.trim();
 
                   return (
-                    <article key={project.id} className="profile-experience-card explore-project-card" role="listitem">
-                      <button
-                        type="button"
-                        className="profile-experience-card-button"
-                        onClick={() => onOpenProject(project)}
-                      >
-                        <div className="profile-experience-media">
-                          <CommunityProjectPreview project={project} />
-                          <div className="profile-experience-media-overlay" />
-                          <div className="profile-experience-topline">
-                            <span className="profile-experience-status profile-experience-status-published">Published</span>
-                          </div>
-                          <div className="profile-experience-card-copy">
-                            <strong>{project.title || 'Untitled Project'}</strong>
-                            <span>{formatUpdatedDate(project.updated_at)}</span>
-                          </div>
-                        </div>
-                      </button>
+                    <ExperienceCard
+                      key={project.id}
+                      index={index}
+                      title={project.title || 'Untitled Project'}
+                      preview={<CommunityProjectPreview project={project} />}
+                      disabled={opening}
+                      onOpen={() => {
+                        setAction('open');
+                        onOpenProject(project);
+                      }}
+                    >
                       <div className="explore-project-creator">
                         {creatorAvatarUrl ? (
                           <img src={creatorAvatarUrl} alt={`${creatorLabel} avatar`} className="explore-project-avatar" loading="lazy" decoding="async" />
@@ -342,24 +377,20 @@ function ExploreProjectsPanel({
                           <span>{project.creator_profile?.organization?.trim() || 'Published community experience'}</span>
                         </div>
                       </div>
-                      <div className="explore-project-meta">
-                        <span>Native Udēēsa project</span>
-                        <span>{formatUpdatedDate(project.updated_at)}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="ui-button ui-button-secondary mini-button"
-                        onClick={() => onOpenProject(project)}
-                      >
-                        Open Experience
-                      </button>
-                    </article>
+                      <div className="explore-card-topics">Native Udēēsa project · Updated {formatUpdatedDate(project.updated_at)}</div>
+                    </ExperienceCard>
                   );
                 })}
               </div>
-            ) : null}
-          </section>
-        ) : null}
+            </section>
+          )}
+
+          {!loading && !error && projects.length === 0 && !searchQuery.trim() && featuredExperiences.length > 0 && (
+            <div className="explore-empty-state">
+              <h3>No published community experiences yet.</h3>
+              <p>Published Udēēsa projects will appear here once creators share them.</p>
+            </div>
+          )}
         </div>
       </div>
     </div>

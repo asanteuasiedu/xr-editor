@@ -355,11 +355,18 @@ function getFriendlyClassroomErrorMessage(error: unknown) {
 }
 
 function getFriendlyExploreErrorMessage(error: unknown) {
+  const code = getErrorCodeLike(error);
+  const normalized = getErrorMessageLike(error).trim().toLowerCase();
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+  if (status === 401 || code.startsWith('PGRST30') || normalized.includes('jwt expired')) {
+    return 'Your session has expired. Sign in again to refresh Explore.';
+  }
+  if (status === 403 || code === '42501' || normalized.includes('permission denied') || normalized.includes('row-level security')) {
+    return 'You do not have permission to access this content.';
+  }
   if (!(error instanceof Error)) {
     return 'Published experiences could not be loaded right now.';
   }
-
-  const normalized = error.message.trim().toLowerCase();
 
   if (
     normalized.includes('relation "projects" does not exist') ||
@@ -718,6 +725,8 @@ function App() {
   const [cloudProjectsStatus, setCloudProjectsStatus] = useState<CloudProjectsStatus>('idle');
   const [cloudProjectsError, setCloudProjectsError] = useState<string | null>(null);
   const [publishedProjects, setPublishedProjects] = useState<CloudProjectWithProfile[]>([]);
+  const exploreRequest = useRef<AbortController | null>(null);
+  const publishedScope = useRef(user?.id);
   const [publishedRefresh, refreshPublishedProjects] = useReducer((count: number) => count + 1, 0);
   const [publishedProjectsLoading, setPublishedProjectsLoading] = useState(false);
   const [publishedProjectsError, setPublishedProjectsError] = useState<string | null>(null);
@@ -1047,6 +1056,10 @@ function App() {
   // Each open or refresh owns one feed request. Cleanup also covers opening
   // a Featured experience, logout, and other paths that dismiss the panel.
   useLayoutEffect(() => {
+    if (publishedScope.current !== user?.id) {
+      publishedScope.current = user?.id;
+      setPublishedProjects([]);
+    }
     if (!isExploreOpen) return;
     if (!isSupabaseConfigured) {
       setPublishedProjects([]);
@@ -1056,6 +1069,7 @@ function App() {
     }
 
     const controller = new AbortController();
+    exploreRequest.current = controller;
     const { signal } = controller;
     setPublishedProjectsLoading(true);
     setPublishedProjectsError(null);
@@ -1072,8 +1086,11 @@ function App() {
       .finally(() => {
         if (!signal.aborted) setPublishedProjectsLoading(false);
       });
-    return () => controller.abort();
-  }, [isExploreOpen, publishedRefresh]);
+    return () => {
+      exploreRequest.current?.abort();
+      exploreRequest.current = null;
+    };
+  }, [isExploreOpen, publishedRefresh, user?.id]);
 
   const handleOpenExplore = useCallback(() => {
     setIsExploreOpen(true);
@@ -3369,14 +3386,20 @@ function App() {
 
   const handleOpenPublishedProject = useCallback(
     async (publishedProject: CloudProjectWithProfile) => {
+      // A card can be selected during refresh. Stop the feed, and ignore a
+      // late detail result if Explore closes or a different request takes over.
+      exploreRequest.current?.abort();
+      const request = new AbortController();
+      exploreRequest.current = request;
       const operation = captureProjectOperation();
+      const isCurrent = () => !request.signal.aborted && projectOperationIsCurrent(operation);
       handleCloseAnalyticsDashboard();
       setPublishedProjectsError(null);
       setPublishedProjectsLoading(true);
 
       try {
         const fullPublishedProject = await loadPublishedProjectById(publishedProject.id);
-        if (!projectOperationIsCurrent(operation)) return;
+        if (!isCurrent()) return;
         setPublishedProjectsLoading(false);
         const isOwner = Boolean(operation.userId && operation.userId === fullPublishedProject.user_id);
 
@@ -3417,7 +3440,7 @@ function App() {
         setIsExploreOpen(false);
         setIsMyProjectsModalOpen(false);
       } catch (error) {
-        if (!projectOperationIsCurrent(operation)) return;
+        if (!isCurrent()) return;
         console.error('[explore] failed to open published project', {
           projectId: publishedProject.id,
           message: getErrorMessageLike(error),
@@ -3427,7 +3450,7 @@ function App() {
         });
         setPublishedProjectsError(getFriendlyExploreErrorMessage(error));
       } finally {
-        if (projectOperationIsCurrent(operation)) setPublishedProjectsLoading(false);
+        if (isCurrent()) setPublishedProjectsLoading(false);
       }
     },
     [applyLoadedProject, captureProjectOperation, handleCloseAnalyticsDashboard, projectOperationIsCurrent, upsertCloudProjectInState, user?.id]
