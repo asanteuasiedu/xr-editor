@@ -53,6 +53,9 @@ const IDLE_AUTOROTATE_RESUME_DELAY_MS = 5000;
 const IDLE_AUTOROTATE_SPEED = -0.35;
 const PREVIEW_RIPPLE_DURATION_MS = 980;
 const PREVIEW_RIPPLE_POST_LOAD_DELAY_MS = 320;
+// Editing omits this prop. Keep the projection effect's dependency stable
+// when returning from presentation mode.
+const NO_VISITED_HOTSPOTS: string[] = [];
 
 type TransitionGateProps = Omit<ParticleSceneTransitionProps, 'onComplete'> & { viewerContainer: RefObject<HTMLDivElement> };
 
@@ -120,7 +123,7 @@ function PanoramaViewer({
   hotspots,
   selectedHotspotId,
   activePreviewHotspotId = null,
-  visitedPreviewHotspotIds = [],
+  visitedPreviewHotspotIds = NO_VISITED_HOTSPOTS,
   isPreviewMode = false,
   previewEntryId = 0,
   sceneActivationId,
@@ -722,6 +725,24 @@ function PanoramaViewer({
       orbControl.setAttribute('title', 'Toggle overlays');
     }
 
+    // Pannellum supplies clickable divs. Keep its zoom handlers and make the
+    // same controls accessible from the keyboard in presentation mode.
+    const zoomControls = isPreviewModeRef.current
+      ? viewerContainer.querySelectorAll<HTMLElement>('.pnlm-zoom-in, .pnlm-zoom-out')
+      : [];
+    const activateZoom = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      event.stopPropagation();
+      (event.currentTarget as HTMLElement).click();
+    };
+    zoomControls.forEach((control) => {
+      control.setAttribute('role', 'button');
+      control.setAttribute('aria-label', control.classList.contains('pnlm-zoom-in') ? 'Zoom in' : 'Zoom out');
+      control.tabIndex = 0;
+      control.addEventListener('keydown', activateZoom);
+    });
+
     dragFix?.addEventListener('contextmenu', handleContextMenu, { capture: true });
     const handlePreviewPointerDebug = (event: PointerEvent) => {
       if (!PREVIEW_INTERACTION_DEBUG || !isPreviewModeRef.current) {
@@ -764,6 +785,7 @@ function PanoramaViewer({
       orbControl?.removeEventListener('click', handleOrbToggle);
       orbControl?.removeEventListener('touchend', handleOrbToggle);
       orbControl?.removeEventListener('keydown', handleOrbKeyDown);
+      zoomControls.forEach((control) => control.removeEventListener('keydown', activateZoom));
       clearLongPress();
       clearAutoRotateResume();
       window.clearInterval(intervalId);

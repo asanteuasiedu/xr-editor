@@ -40,9 +40,9 @@ export async function checkExploreStates({ send, navigate, waitFor, click, evalu
   await navigate();
   await waitFor(`!!document.querySelector('${open}') && !!window.exploreTest`, 'Explore state fixture');
   await evaluate('exploreTest.delay = 3000');
-  if (process.argv.includes('--screenshots')) {
-    await evaluate('exploreTest.capturePending = new Promise(resolve => { exploreTest.captured = resolve; }); true');
-  }
+  // A busy browser can paint fewer than six frames during the mock delay.
+  // Keep the first response pending until the loading state has been checked.
+  await evaluate('exploreTest.capturePending = new Promise(resolve => { exploreTest.captured = resolve; }); true');
   await click(open);
   await waitFor(`exploreTest.frames >= 6 && ${stream}?.clientWidth === 420`, 'initial particle stream');
   assert.ok(await evaluate(`${status}.textContent.includes('Loading experiences') && ${status}.getAttribute('aria-live') === 'polite' &&
@@ -51,8 +51,8 @@ export async function checkExploreStates({ send, navigate, waitFor, click, evalu
   if (process.argv.includes('--screenshots')) {
     const shot = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync('/private/tmp/xr-explore-loading.png', Buffer.from(shot.data, 'base64'));
-    await evaluate('exploreTest.captured(); exploreTest.capturePending = null');
   }
+  await evaluate('exploreTest.captured(); exploreTest.capturePending = null');
   await waitFor(`${idle} && ${cards}.length === 4`, 'immediately available data');
   const lastFrame = await evaluate('exploreTest.frames');
   await finished(4);

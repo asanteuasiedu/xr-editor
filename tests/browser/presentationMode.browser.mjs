@@ -4,15 +4,23 @@ import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { writeFileSync } from 'node:fs';
+import { checkPresentationLayouts, settleGoal } from './presentationLayout.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const author = { id: 'presenter', email: 'presenter@example.test', aud: 'authenticated', role: 'authenticated',
+  app_metadata: {}, user_metadata: {}, created_at: '2025-01-01T00:00:00Z' };
 const fakeSupabase = createServer((request, response) => {
   response.setHeader('Access-Control-Allow-Origin', '*');
   response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
   response.setHeader('Access-Control-Allow-Headers', '*');
   response.setHeader('Content-Type', 'application/json');
   if (request.method === 'OPTIONS') { response.statusCode = 204; response.end(); return; }
+  if (request.url?.startsWith('/auth/v1/user')) { response.end(JSON.stringify(author)); return; }
+  if (request.url?.startsWith('/rest/v1/profiles')) {
+    response.end(JSON.stringify([{ id: 'test-profile', user_id: author.id, display_name: 'Test Presenter', email: author.email }]));
+    return;
+  }
   if (request.url?.startsWith('/rest/v1/')) { response.end('[]'); return; }
   response.statusCode = 404; response.end('{}');
 });
@@ -53,12 +61,17 @@ try {
   });
   let sequence = 0;
   const pending = new Map(), errors = [];
+  const localOrigins = new Set([origin, `http://127.0.0.1:${authPort}`]);
   socket.addEventListener('message', (event) => {
     const message = JSON.parse(event.data);
+    if (message.method === 'Network.requestWillBeSent') {
+      const url = new URL(message.params.request.url);
+      if (/^https?:$/.test(url.protocol) && !localOrigins.has(url.origin)) errors.push('Unexpected request to ' + url.origin);
+    }
     if (message.method === 'Runtime.exceptionThrown') errors.push('Browser runtime exception');
-    if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error' &&
-      message.params.args.some((arg) => typeof arg.value === 'string' && /Warning:|ResizeObserver loop/.test(arg.value))) {
-      errors.push('React or ResizeObserver warning');
+    if (message.method === 'Runtime.consoleAPICalled' && (message.params.type === 'error' ||
+      (message.params.type === 'warning' && message.params.args.some((arg) => /Warning:|React|ResizeObserver loop/.test(arg.value))))) {
+      errors.push(message.params.args.map(arg => arg.value ?? arg.description).join(' '));
     }
     if (message.id && pending.has(message.id)) {
       const request = pending.get(message.id); pending.delete(message.id);
@@ -90,7 +103,10 @@ try {
   };
   const hasToggle = () => evaluate(`!!document.querySelector('#learning-goal-test-harness .learning-goal-toggle')`);
   const toggle = () => evaluate(`document.querySelector('#learning-goal-test-harness .learning-goal-toggle').click()`);
-  await send('Page.enable'); await send('Runtime.enable');
+  await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.addEventListener('error', event => {
+    if (event.message?.includes('ResizeObserver loop')) console.error(event.message);
+  })` });
   await viewport(1280, 800);
   await send('Page.navigate', { url: origin });
   await waitFor(`!!document.querySelector('.welcome-screen')`, 'welcome screen');
@@ -108,7 +124,7 @@ try {
   }
   for (const text of ['First line\nSecond line\nThird line', 'A'.repeat(500),
     'Découvrir les liens culturels et l’histoire. '.repeat(12), '探索文化、历史和共同的学习目标。'.repeat(20),
-    'First paragraph.\n\nSecond paragraph.\n\nThird paragraph.']) {
+    'https://example.test/' + 'long-path/'.repeat(35), 'First paragraph.\n\nSecond paragraph.\n\nThird paragraph.']) {
     await renderGoal(text, 320);
     await waitFor(`!!document.querySelector('#learning-goal-test-harness .learning-goal-toggle')`, 'long goal control');
     const state = await evaluate(`(() => { const root = document.querySelector('#learning-goal-test-harness'), visible = root.querySelector('.learning-goal-description:not(.learning-goal-measure)'), hidden = root.querySelector('.learning-goal-measure'), button = root.querySelector('.learning-goal-toggle'); return { text:visible.textContent, hidden:hidden.getAttribute('aria-hidden'), expanded:button.getAttribute('aria-expanded'), controls:button.getAttribute('aria-controls') === visible.parentElement.id, clamp:getComputedStyle(visible).webkitLineClamp }; })()`);
@@ -168,7 +184,7 @@ try {
     await waitFor(`!!document.querySelector('#learning-goal-test-harness .learning-goal-toggle')`, `goal at ${width}`);
     await toggle();
     await waitFor(`document.querySelector('#learning-goal-test-harness .learning-goal-toggle')?.getAttribute('aria-expanded') === 'true'`, `expanded goal at ${width}`);
-    await delay(300);
+    await settleGoal(evaluate, '#learning-goal-test-harness ');
     const dimensions = await evaluate(`(() => { const root = document.querySelector('#learning-goal-test-harness'), panel = root.querySelector('.learning-goal-viewport'), button = root.querySelector('.learning-goal-toggle'), rect = button.getBoundingClientRect(); return { scrollable:panel.scrollHeight > panel.clientHeight, reachable:rect.bottom <= innerHeight && rect.right <= innerWidth, horizontal:document.documentElement.scrollWidth <= innerWidth }; })()`);
     if (!dimensions.scrollable || !dimensions.reachable || !dimensions.horizontal) throw new Error(`Long goal is not usable at ${width}x${height}: ${JSON.stringify(dimensions)}`);
   }
@@ -265,7 +281,7 @@ try {
   for (const [width, height] of [[768, 1024], [390, 844], [375, 667], [667, 375], [844, 390]]) {
     await viewport(width, height, true);
     await waitFor(`document.querySelector('.learning-goal-toggle')?.getAttribute('aria-expanded') === 'true'`, 'expanded project goal');
-    await delay(300);
+    await settleGoal(evaluate);
     const mobileLayout = await evaluate(`(() => { const button = document.querySelector('.learning-goal-toggle').getBoundingClientRect(), goal = document.querySelector('.learning-goal-viewport'), meta = document.querySelector('.presentation-meta-overlay').getBoundingClientRect(), progress = document.querySelector('.presentation-progress-overlay').getBoundingClientRect(), measured = document.querySelector('.learning-goal-measure').getBoundingClientRect(); return { reachable:button.top >= 0 && button.bottom <= innerHeight && button.right <= innerWidth, contentAccessible:goal.scrollHeight <= goal.clientHeight + 1 || (getComputedStyle(goal).overflowY === 'auto' && goal.tabIndex === 0), horizontal:document.documentElement.scrollWidth <= innerWidth, separate:progress.bottom <= meta.top + 1 || progress.right <= meta.left + 1 || meta.right <= progress.left + 1, metaTop:meta.top, progressBottom:progress.bottom, clientHeight:goal.clientHeight, scrollHeight:goal.scrollHeight, tabIndex:goal.tabIndex, measuredHeight:measured.height, overflow:getComputedStyle(goal).overflowY }; })()`);
     if (!mobileLayout.reachable || !mobileLayout.contentAccessible || !mobileLayout.horizontal || !mobileLayout.separate) throw new Error(`Presentation goal overlaps controls at ${width}x${height}: ${JSON.stringify(mobileLayout)}`);
     if (width === 375) {
@@ -276,8 +292,10 @@ try {
   await viewport(1280, 800);
   await loadProject(project('new-experience', [scene('new-scene', [])], multiGoal));
   await waitFor(`document.querySelector('.learning-goal-toggle')?.getAttribute('aria-expanded') === 'false'`, 'new experience starts collapsed');
+  await send('Page.bringToFront');
+  await settleGoal(evaluate);
   if (await evaluate(`document.fullscreenEnabled`)) {
-    await evaluate(`document.querySelector('.learning-goal-toggle').addEventListener('click', () => { document.documentElement.requestFullscreen().catch(() => { window.__fullscreenUnavailable = true; }); }, { once:true })`);
+    await evaluate(`document.querySelector('.learning-goal-toggle').addEventListener('click', () => { document.documentElement.requestFullscreen().catch(error => { window.__fullscreenUnavailable = error.message || error.name; }); }, { once:true })`);
     const point = await evaluate(`(() => { const r = document.querySelector('.learning-goal-toggle').getBoundingClientRect(); return { x:r.left+r.width/2, y:r.top+r.height/2 }; })()`);
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
@@ -289,10 +307,15 @@ try {
       await waitFor(`!document.fullscreenElement`, 'fullscreen exit');
       if (!(await evaluate(`document.querySelector('.learning-goal-toggle')?.getAttribute('aria-expanded') === 'true'`))) throw new Error('Fullscreen exit reset the goal');
       console.log('PASS: fullscreen entry and exit preserve goal state');
-    } else console.log('SKIP: fullscreen unavailable in this Chrome environment');
+    } else {
+      const reason = await evaluate('window.__fullscreenUnavailable');
+      if (!reason) throw new Error('Fullscreen request did not settle');
+      console.log('SKIP: fullscreen unavailable in this Chrome environment (' + reason + ')');
+    }
   } else console.log('SKIP: fullscreen unavailable in this Chrome environment');
-  if (errors.length) throw new Error(errors.join('; '));
   console.log('PASS: scene navigation preserves goal expansion and project-wide 3 / 5 scoring without changing saved text');
+  await checkPresentationLayouts({ send, evaluate, waitFor, viewport, key, project, scene, question, author, origin, answer });
+  if (errors.length) throw new Error(errors.join('; '));
 } finally {
   socket?.close(); chrome?.kill('SIGTERM');
   if (vite.pid) { try { process.kill(-vite.pid, 'SIGTERM'); } catch { /* Already stopped. */ } }

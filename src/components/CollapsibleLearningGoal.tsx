@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDownIcon } from './icons';
 
 type TextMetrics = {
@@ -13,10 +13,23 @@ export default function CollapsibleLearningGoal({ description }: { description?:
   const rootRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLParagraphElement | null>(null);
-  const measureNowRef = useRef<() => void>(() => {});
   const [metrics, setMetrics] = useState<TextMetrics | null>(null);
+  const [hasScrollRange, setHasScrollRange] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [clamped, setClamped] = useState(true);
+
+  // A transition can resize the viewport without changing the text metrics.
+  // Only update React state when the actual scroll range crosses zero.
+  const lastScrollable = useRef(false);
+  const checkScrollRange = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const scrollable = viewport.scrollHeight > viewport.clientHeight;
+    if (scrollable !== lastScrollable.current) {
+      lastScrollable.current = scrollable;
+      setHasScrollRange(scrollable);
+    }
+  }, []);
 
   useLayoutEffect(() => {
     setExpanded(false);
@@ -27,8 +40,7 @@ export default function CollapsibleLearningGoal({ description }: { description?:
     const measurement = measureRef.current;
     if (!measurement || !text) return;
     const goalViewport = viewportRef.current;
-    const overlay = rootRef.current?.closest<HTMLElement>('.presentation-meta-overlay');
-    const progress = overlay?.parentElement?.querySelector<HTMLElement>('.presentation-progress-overlay');
+    if (!goalViewport) return;
     let active = true;
     const measure = () => {
       if (!active) return;
@@ -36,29 +48,22 @@ export default function CollapsibleLearningGoal({ description }: { description?:
       const fullHeight = measurement.getBoundingClientRect().height;
       const viewportHeight = Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight);
       if (!Number.isFinite(lineHeight) || lineHeight <= 0 || fullHeight <= 0) return;
-      let expandedLimit = Math.max(lineHeight * 3, viewportHeight * 0.35);
-      const stackedOverlays = window.matchMedia?.('(max-width: 980px)').matches ?? window.innerWidth <= 980;
-      if (overlay && progress && goalViewport && stackedOverlays) {
-        const overlayRect = overlay.getBoundingClientRect();
-        const progressRect = progress.getBoundingClientRect();
-        if (overlayRect.left < progressRect.right && progressRect.left < overlayRect.right) {
-          const fixedHeight = overlayRect.height - goalViewport.getBoundingClientRect().height;
-          const available = overlayRect.bottom - progressRect.bottom - fixedHeight - 10;
-          expandedLimit = Math.max(lineHeight * 2, Math.min(expandedLimit, available));
-        }
-      }
+      // The enclosing layout can shrink the text area further to accommodate controls.
+      const expandedLimit = Math.max(lineHeight * 3, viewportHeight * 0.35);
       setMetrics((previous) => previous &&
         Math.abs(previous.fullHeight - fullHeight) < 0.25 &&
         Math.abs(previous.lineHeight - lineHeight) < 0.25 &&
         Math.abs(previous.expandedLimit - expandedLimit) < 0.25
         ? previous : { fullHeight, lineHeight, expandedLimit });
     };
-    measureNowRef.current = measure;
     measure();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((entries) => {
+      if (entries.some(entry => entry.target === measurement)) measure();
+      checkScrollRange();
+    });
     observer?.observe(measurement);
-    if (progress) observer?.observe(progress);
-    overlay?.querySelectorAll<HTMLElement>('.presentation-meta-top, .preview-hint-card').forEach((element) => observer?.observe(element));
+    observer?.observe(goalViewport);
+    goalViewport.addEventListener('transitionend', checkScrollRange);
     window.addEventListener('resize', measure);
     window.visualViewport?.addEventListener('resize', measure);
     document.addEventListener('fullscreenchange', measure);
@@ -66,19 +71,20 @@ export default function CollapsibleLearningGoal({ description }: { description?:
     void document.fonts?.ready.then(measure);
     return () => {
       active = false;
-      if (measureNowRef.current === measure) measureNowRef.current = () => {};
       observer?.disconnect();
+      goalViewport.removeEventListener('transitionend', checkScrollRange);
       window.removeEventListener('resize', measure);
       window.visualViewport?.removeEventListener('resize', measure);
       document.removeEventListener('fullscreenchange', measure);
       document.fonts?.removeEventListener('loadingdone', measure);
     };
-  }, [text]);
+  }, [text, checkScrollRange]);
 
   const overflows = Boolean(metrics && metrics.fullHeight > metrics.lineHeight * 2 + 0.75);
   useLayoutEffect(() => {
-    measureNowRef.current();
-  }, [expanded, overflows]);
+    if (!expanded && viewportRef.current) viewportRef.current.scrollTop = 0;
+    checkScrollRange();
+  }, [expanded, metrics, checkScrollRange]);
   useEffect(() => {
     if (metrics && !overflows && expanded) {
       setExpanded(false);
@@ -125,7 +131,7 @@ export default function CollapsibleLearningGoal({ description }: { description?:
     ? Math.min(metrics.fullHeight, metrics.expandedLimit)
     : undefined;
   const height = expanded && overflows ? expandedHeight : collapsedHeight;
-  const isScrollable = Boolean(expanded && metrics && expandedHeight !== undefined && metrics.fullHeight > expandedHeight);
+  const isScrollable = expanded && overflows && hasScrollRange;
 
   return (
     <div ref={rootRef} className="presentation-learning-card">
