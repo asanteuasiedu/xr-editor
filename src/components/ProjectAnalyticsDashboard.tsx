@@ -6,6 +6,7 @@ import type {
   ProjectAnalyticsHeatmapPoint
 } from '../types/analytics';
 import type { CloudProjectAnalytics } from '../types/cloudProject';
+import { buildAnalyticsCsv } from '../utils/analyticsCsv';
 import { aggregateProjectAnalytics } from '../utils/analyticsAggregation';
 import { CloseIcon, ExportCsvIcon, RefreshIcon } from './icons';
 import { usePanelPresence } from './usePanelPresence';
@@ -60,18 +61,6 @@ function formatMinutes(value: number | null) {
   return `${value.toFixed(1)} min`;
 }
 
-function formatDateTime(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return 'Recently';
-  }
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short'
-  }).format(date);
-}
-
 function formatDayLabel(value: string) {
   const date = new Date(`${value}T00:00:00`);
   if (Number.isNaN(date.getTime())) {
@@ -97,46 +86,8 @@ function buildSparklinePath(points: ProjectAnalyticsDailyMetric[]) {
     .join(' ');
 }
 
-function escapeCsvValue(value: string | number | boolean | null | undefined) {
-  if (value === null || value === undefined) {
-    return '';
-  }
-
-  const normalized = String(value);
-  if (/[",\n]/.test(normalized)) {
-    return `"${normalized.replace(/"/g, '""')}"`;
-  }
-
-  return normalized;
-}
-
 function downloadAnalyticsCsv(project: CloudProjectAnalytics, events: ProjectAnalyticsEvent[]) {
-  const headers = [
-    'event_type',
-    'session_id',
-    'classroom_name',
-    'share_slug',
-    'scene_name',
-    'hotspot_title',
-    'created_at',
-    'response_text'
-  ];
-  const rows = events.map((event) =>
-    [
-      event.event_type,
-      event.session_id,
-      event.classroom_name ?? '',
-      event.share_slug ?? '',
-      event.scene_name ?? '',
-      event.hotspot_title ?? '',
-      event.created_at ?? '',
-      event.response_text ?? ''
-    ]
-      .map(escapeCsvValue)
-      .join(',')
-  );
-
-  const csv = [headers.join(','), ...rows].join('\n');
+  const csv = buildAnalyticsCsv(events);
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -195,8 +146,6 @@ function AnalyticsDashboardContent({
   onOpenProject,
   panel
 }: AnalyticsContentProps) {
-  const [isReflectionModalOpen, setIsReflectionModalOpen] = useState(false);
-  const reflectionPanel = usePanelPresence(isReflectionModalOpen, () => setIsReflectionModalOpen(false));
   const [selectedClassroomFilter, setSelectedClassroomFilter] = useState<string>(ALL_CLASSROOM_FILTER_KEY);
   const allSummary = useMemo(
     () => aggregateProjectAnalytics(events, project.project_data),
@@ -657,40 +606,17 @@ function AnalyticsDashboardContent({
           <section className="analytics-section-card">
             <div className="analytics-section-header">
               <div>
-                <p className="analytics-card-label">Reflection Points</p>
-                <h3>Written responses</h3>
-              </div>
-              <div className="analytics-reflection-actions">
-                <span className="analytics-stat-chip">{summary.reflectionCount}</span>
-                <button
-                  type="button"
-                  className="ui-button ui-button-secondary mini-button"
-                  onClick={() => setIsReflectionModalOpen(true)}
-                  disabled={summary.reflectionDetails.length === 0}
-                >
-                  View reflections
-                </button>
+                <p className="analytics-card-label">Activity</p>
+                <h3>Reflection Participation</h3>
               </div>
             </div>
-            {summary.recentReflections.length > 0 ? (
-              <ul className="analytics-reflection-list">
-                {summary.recentReflections.slice(0, 3).map((reflection) => (
-                  <li key={`${reflection.hotspotId ?? reflection.hotspotTitle}-${reflection.createdAt}`}>
-                    <div>
-                      <strong>{reflection.hotspotTitle}</strong>
-                      <span>{reflection.sceneName}</span>
-                    </div>
-                    {reflection.reflectionPrompt ? (
-                      <p className="analytics-reflection-prompt">{reflection.reflectionPrompt}</p>
-                    ) : null}
-                    <p>{reflection.responseText}</p>
-                    <time>{formatDateTime(reflection.createdAt)}</time>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="analytics-empty-inline">No reflection submissions have been recorded yet.</p>
-            )}
+            <ul className="analytics-ranked-list">
+              <li><strong>Submissions</strong><span>{summary.reflectionCount}</span></li>
+              <li><strong>Completed reflections</strong><span>{summary.reflectionCompletionCount}</span></li>
+            </ul>
+            <p className="analytics-section-note">
+              Reflection participation is recorded without collecting new written responses.
+            </p>
           </section>
 
           <section className="analytics-section-card">
@@ -711,56 +637,6 @@ function AnalyticsDashboardContent({
           </section>
         </div>
         </div>
-
-        {reflectionPanel.present ? (
-          <div className={`analytics-reflection-modal-backdrop${reflectionPanel.closing ? ' panel-is-exiting' : ''}`} role="presentation" onClick={() => setIsReflectionModalOpen(false)}>
-            <div
-              ref={reflectionPanel.rootRef}
-              className={`analytics-reflection-modal panel-inner-motion${reflectionPanel.closing ? ' panel-is-exiting' : ''}`}
-              role="dialog"
-              aria-modal="true"
-              aria-hidden={reflectionPanel.closing || undefined}
-              aria-label="Reflection responses"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <div className="analytics-reflection-modal-header">
-                <div>
-                  <p className="analytics-card-label">Reflection Details</p>
-                  <h3>Submitted learner reflections</h3>
-                </div>
-                <button
-                  type="button"
-                  className="panel-icon-action"
-                  aria-label="Close reflection details"
-                  title="Close reflection details"
-                  onClick={() => setIsReflectionModalOpen(false)}
-                >
-                  <CloseIcon aria-hidden="true" />
-                </button>
-              </div>
-              <div className="analytics-reflection-modal-list">
-                {summary.reflectionDetails.map((reflection) => (
-                  <article
-                    key={`${reflection.hotspotId ?? reflection.hotspotTitle}-${reflection.createdAt}`}
-                    className="analytics-reflection-detail-card"
-                  >
-                    <div className="analytics-reflection-detail-top">
-                      <div>
-                        <strong>{reflection.hotspotTitle}</strong>
-                        <span>{reflection.sceneName}</span>
-                      </div>
-                      <time>{formatDateTime(reflection.createdAt)}</time>
-                    </div>
-                    {reflection.reflectionPrompt ? (
-                      <p className="analytics-reflection-prompt">{reflection.reflectionPrompt}</p>
-                    ) : null}
-                    <p>{reflection.responseText}</p>
-                  </article>
-                ))}
-              </div>
-            </div>
-          </div>
-        ) : null}
       </div>
     </div>
   );

@@ -5,7 +5,6 @@ import type {
   ProjectAnalyticsEvent,
   ProjectAnalyticsHeatmapPoint,
   ProjectAnalyticsHotspotSummary,
-  ProjectAnalyticsReflectionSummary,
   ProjectAnalyticsSceneReach,
   ProjectAnalyticsSummary
 } from '../types/analytics';
@@ -35,7 +34,6 @@ type EventMetadataCoordinates = {
   polygonPoints?: HotspotPolygonPoint[] | null;
   sceneId?: string | null;
   sceneName?: string | null;
-  reflectionPrompt?: string | null;
 };
 
 type ClassroomEventBucket = {
@@ -120,8 +118,7 @@ function getEventMetadataCoordinates(event: ProjectAnalyticsEvent): EventMetadat
       pitch: null,
       polygonPoints: null,
       sceneId: null,
-      sceneName: null,
-      reflectionPrompt: null
+      sceneName: null
     };
   }
 
@@ -130,8 +127,7 @@ function getEventMetadataCoordinates(event: ProjectAnalyticsEvent): EventMetadat
     pitch: parseOptionalNumber(metadata.pitch),
     polygonPoints: parsePolygonPoints(metadata.polygonPoints),
     sceneId: typeof metadata.sceneId === 'string' ? metadata.sceneId : null,
-    sceneName: typeof metadata.sceneName === 'string' ? metadata.sceneName : null,
-    reflectionPrompt: typeof metadata.reflectionPrompt === 'string' ? metadata.reflectionPrompt : null
+    sceneName: typeof metadata.sceneName === 'string' ? metadata.sceneName : null
   };
 }
 
@@ -170,7 +166,18 @@ function aggregateProjectAnalyticsInternal(
   const deviceCounts = new Map<string, number>();
   const dailySessionMap = new Map<string, Set<string>>();
   const dailyDurationMap = new Map<string, number[]>();
-  const reflections: ProjectAnalyticsReflectionSummary[] = [];
+  // A submission and its companion completion describe one interaction. Keep
+  // actual resubmissions, and allow older submission-only rows to count too.
+  let reflectionCount = 0;
+  let reflectionCompletionCount = 0;
+  const participationKey = (event: ProjectAnalyticsEvent) =>
+    JSON.stringify([event.project_id, event.classroom_id, event.session_id, event.scene_id, event.hotspot_id]);
+  const submissions = new Map<string, number>();
+  for (const event of events) {
+    if (event.event_type !== 'reflection_submit') continue;
+    const key = participationKey(event);
+    submissions.set(key, (submissions.get(key) ?? 0) + 1);
+  }
   const heatmapPoints = new Map<string, HeatmapAccumulator>();
   const classroomEventBuckets = new Map<string, ClassroomEventBucket>();
 
@@ -223,6 +230,19 @@ function aggregateProjectAnalyticsInternal(
       }
     }
 
+    if (event.event_type === 'reflection_submit') reflectionCount++;
+    let pairedCompletion = false;
+    if (event.event_type === 'hotspot_complete' && (!event.hotspot_type || event.hotspot_type === 'reflection')) {
+      const key = participationKey(event);
+      const remaining = submissions.get(key) ?? 0;
+      if (event.hotspot_type === 'reflection' || submissions.has(key) ||
+          hotspotsById.get(event.hotspot_id ?? '')?.type === 'reflection') {
+        reflectionCompletionCount++;
+        pairedCompletion = remaining > 0;
+        if (pairedCompletion) submissions.set(key, remaining - 1);
+      }
+    }
+
     if (event.hotspot_id) {
       const sourceHotspot = hotspotsById.get(event.hotspot_id);
       const sourceScene = hotspotSceneById.get(event.hotspot_id) ?? (event.scene_id ? scenesById.get(event.scene_id) : undefined);
@@ -237,7 +257,7 @@ function aggregateProjectAnalyticsInternal(
 
       const isOpen = event.event_type === 'hotspot_open';
       const isCompletion =
-        event.event_type === 'hotspot_complete' ||
+        (event.event_type === 'hotspot_complete' && !pairedCompletion) ||
         event.event_type === 'question_answer' ||
         event.event_type === 'reflection_submit';
 
@@ -288,26 +308,6 @@ function aggregateProjectAnalyticsInternal(
 
         heatmapPoints.set(event.hotspot_id, currentPoint);
       }
-    }
-
-    if (event.event_type === 'reflection_submit' && event.response_text?.trim()) {
-      const reflectionHotspot = event.hotspot_id ? hotspotsById.get(event.hotspot_id) : null;
-      const reflectionScene = event.scene_id ? scenesById.get(event.scene_id) : event.hotspot_id ? hotspotSceneById.get(event.hotspot_id) : null;
-      const metadataCoordinates = getEventMetadataCoordinates(event);
-
-      reflections.push({
-        hotspotId: event.hotspot_id ?? null,
-        hotspotTitle:
-          event.hotspot_title?.trim() ||
-          formatHotspotLabel(reflectionHotspot),
-        sceneName: formatSceneLabel(reflectionScene, event.scene_name),
-        reflectionPrompt:
-          metadataCoordinates.reflectionPrompt ??
-          reflectionHotspot?.reflectionPrompt?.trim() ??
-          null,
-        responseText: event.response_text.trim(),
-        createdAt: event.created_at ?? ''
-      });
     }
   }
 
@@ -477,20 +477,8 @@ function aggregateProjectAnalyticsInternal(
     hotspotInteractionCounts,
     sceneReach,
     deviceUsage,
-    reflectionCount: reflections.length,
-    reflectionDetails: reflections
-      .sort((left, right) => {
-        const leftTime = getValidTimestamp(left.createdAt) ?? 0;
-        const rightTime = getValidTimestamp(right.createdAt) ?? 0;
-        return rightTime - leftTime;
-      }),
-    recentReflections: reflections
-      .sort((left, right) => {
-        const leftTime = getValidTimestamp(left.createdAt) ?? 0;
-        const rightTime = getValidTimestamp(right.createdAt) ?? 0;
-        return rightTime - leftTime;
-      })
-      .slice(0, 8),
+    reflectionCount,
+    reflectionCompletionCount,
     dailySessions,
     dailyAverageTime,
     classroomSummaries,

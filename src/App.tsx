@@ -1646,9 +1646,17 @@ function App() {
         : null,
     [activeScene.hotspots, reflectionPreviewHotspotId]
   );
-  const activeReflectionResponse = activeReflectionHotspot
-    ? reflectionResponses[activeReflectionHotspot.id] ?? ''
-    : '';
+  // Only this presentation owns the writing. Scene navigation and token refresh
+  // keep the same session. Project loads and Home also reset this state directly.
+  const reflectionSession = JSON.stringify([
+    currentUserId, project.id, viewingPublishedProjectId, activeClassroom?.id, appMode, previewEntryId
+  ]);
+  useLayoutEffect(() => {
+    setReflectionPreviewHotspotId(null);
+    setReflectionResponses(current => Object.keys(current).length ? {} : current);
+  }, [reflectionSession]);
+  const reflectionKey = JSON.stringify([activeScene.id, reflectionPreviewHotspotId]);
+  const activeReflectionResponse = reflectionResponses[reflectionKey] ?? '';
   const totalProgressPoints = useMemo(
     () => project.scenes.reduce((count, scene) => count + scene.hotspots.length, 0),
     [project.scenes]
@@ -1682,9 +1690,6 @@ function App() {
               pitch: point.pitch
             }))
           }
-        : {}),
-      ...(hotspot.type === 'reflection' && hotspot.reflectionPrompt?.trim()
-        ? { reflectionPrompt: hotspot.reflectionPrompt.trim() }
         : {}),
       ...(extra ?? {})
     }),
@@ -2791,12 +2796,12 @@ function App() {
     [buildHotspotAnalyticsMetadata, progressPercent, questionEntryById, questionResponses, sceneNameById, trackPreviewAnalyticsEvent]
   );
 
-  const handleUpdateReflectionResponse = useCallback((hotspotId: string, responseText: string) => {
+  const handleUpdateReflectionResponse = useCallback((responseText: string) => {
     setReflectionResponses((current) => ({
       ...current,
-      [hotspotId]: responseText
+      [reflectionKey]: responseText
     }));
-  }, []);
+  }, [reflectionKey]);
 
   const handleSubmitReflection = useCallback(() => {
     if (!activeReflectionHotspot) {
@@ -2811,44 +2816,26 @@ function App() {
     const projectedProgressValue = getProjectedProgressValue(activeReflectionHotspot.id);
     const sceneName = activeScene.name || 'Untitled Scene';
 
-    setReflectionResponses((current) => ({
-      ...current,
-      [activeReflectionHotspot.id]: trimmedResponse
-    }));
+    handleUpdateReflectionResponse(trimmedResponse);
     setDiscoveredHotspotIds((current) =>
       current.includes(activeReflectionHotspot.id) ? current : [...current, activeReflectionHotspot.id]
     );
     setReflectionPreviewHotspotId(null);
     setPreviewRevealOrigin(null);
-    trackPreviewAnalyticsEvent({
-      event_type: 'reflection_submit',
+    // Participation only. Never pass writing or anything derived from it to analytics.
+    const participation = {
       scene_id: activeScene.id,
-      scene_name: sceneName,
       hotspot_id: activeReflectionHotspot.id,
-      hotspot_title: activeReflectionHotspot.title || 'Reflection',
       hotspot_type: activeReflectionHotspot.type,
-      response_text: trimmedResponse,
       progress_value: projectedProgressValue,
-      metadata: buildHotspotAnalyticsMetadata(activeReflectionHotspot, activeScene.id, sceneName, {
-        responseLength: trimmedResponse.length
-      })
-    });
-    trackPreviewAnalyticsEvent({
-      event_type: 'hotspot_complete',
-      scene_id: activeScene.id,
-      scene_name: sceneName,
-      hotspot_id: activeReflectionHotspot.id,
-      hotspot_title: activeReflectionHotspot.title || 'Reflection',
-      hotspot_type: activeReflectionHotspot.type,
-      response_text: trimmedResponse,
-      progress_value: projectedProgressValue,
-      metadata: buildHotspotAnalyticsMetadata(activeReflectionHotspot, activeScene.id, sceneName, {
-        responseLength: trimmedResponse.length
-      })
-    });
+      metadata: buildHotspotAnalyticsMetadata(activeReflectionHotspot, activeScene.id, sceneName)
+    };
+    trackPreviewAnalyticsEvent({ ...participation, event_type: 'reflection_submit' });
+    trackPreviewAnalyticsEvent({ ...participation, event_type: 'hotspot_complete' });
   }, [
     activeReflectionHotspot,
     activeReflectionResponse,
+    handleUpdateReflectionResponse,
     activeScene.id,
     activeScene.name,
     buildHotspotAnalyticsMetadata,
@@ -5370,7 +5357,7 @@ function App() {
               </div>
             ) : null}
           </PresentationDialog>
-          <PresentationDialog isOpen={Boolean(activeReflectionHotspot)} onClose={handleCloseReflectionPreview} label="Reflection prompt" style={presentationRevealStyle} ownerId={currentUserId}>
+          <PresentationDialog key={reflectionSession} isOpen={Boolean(activeReflectionHotspot)} onClose={handleCloseReflectionPreview} label="Reflection prompt" style={presentationRevealStyle} ownerId={currentUserId}>
             {activeReflectionHotspot ? (
               <div
                 className="presentation-modal reflection-preview-modal"
@@ -5396,17 +5383,17 @@ function App() {
                   <span>Response</span>
                   <textarea
                     className="reflection-response-textarea"
+                    aria-describedby="reflection-privacy"
+                    autoComplete="off"
+                    spellCheck={false}
                     rows={6}
                     placeholder={activeReflectionPlaceholder}
                     value={activeReflectionResponse}
-                    onChange={(event) =>
-                      handleUpdateReflectionResponse(activeReflectionHotspot.id, event.target.value)
-                    }
+                    onChange={(event) => handleUpdateReflectionResponse(event.target.value)}
                   />
                 </label>
-                <p className="reflection-helper-note">
-                  Submit to count this reflection toward Activity Progress. Responses stay local to this preview
-                  session.
+                <p className="reflection-helper-note" id="reflection-privacy">
+                  Your written reflection stays on this device for this session. Your participation may be recorded, but your written response is not shared.
                 </p>
                 <div className="editor-actions">
                   <button

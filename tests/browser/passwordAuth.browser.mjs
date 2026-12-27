@@ -28,7 +28,8 @@ let mockProjectCopies = 1;
 let slowClassroomPanoramaGate = null;
 let slowClassroomPanoramaRequests = 0;
 const storedImages = new Map();
-const home = process.argv.includes('--home-only') ? createHomeFixture() : null;
+const privacy = process.argv.includes('--reflection-privacy') ? { events: [], reads: [], historical: [] } : null;
+const home = process.argv.includes('--home-only') || privacy ? createHomeFixture() : null;
 const fakeAuth = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', '*'); res.setHeader('Access-Control-Expose-Headers', 'X-Supabase-Api-Version');
@@ -39,6 +40,18 @@ const fakeAuth = createServer(async (req, res) => {
   let id; try { id = JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).sub; } catch {}
   const user = users[id];
   let body = ''; for await (const chunk of req) body += chunk;
+  if (privacy && url.pathname === '/rest/v1/project_analytics_events') {
+    if (req.method === 'POST') {
+      privacy.events.push(JSON.parse(body));
+      res.statusCode = privacy.fail ? 503 : 201;
+      res.end(privacy.fail ? '{"message":"Synthetic reporting failure"}' : '');
+    } else {
+      privacy.reads.push(Object.fromEntries(url.searchParams));
+      const answers = url.searchParams.get('select') === 'id,response_text';
+      res.end(JSON.stringify(answers ? privacy.historical.filter(row => row.event_type === 'question_answer') : privacy.historical));
+    }
+    return;
+  }
   if (home && url.pathname === '/rest/v1/projects') {
     await home.respond(req.method, url.searchParams, id, body, res);
     return;
@@ -198,6 +211,13 @@ async function runChecks() {
   const saved = JSON.stringify({ access_token: tokenA, refresh_token: 'mock-refresh-a', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: users['student-a'] });
   const callback = (kind) => `${origin}/#access_token=${tokenB}&refresh_token=mock-refresh-b&expires_in=3600&token_type=bearer&type=${kind}`;
   await send('Page.enable'); await send('Runtime.enable');
+  if (privacy) {
+    const { checkReflectionPrivacy } = await import('./reflectionPrivacy.mjs');
+    const sessionA = JSON.parse(saved);
+    const sessionB = { ...sessionA, access_token: tokenB, user: users['student-b'] };
+    return checkReflectionPrivacy({ home, privacy, send, navigate, origin, evaluate, clickText, waitFor, socket,
+      sessionA, sessionB, setClassroom: handler => { classroomMock = handler; } });
+  }
   if (process.argv.includes('--previews')) {
     const { checkParticlePreviews } = await import('./particlePreviews.mjs');
     return checkParticlePreviews({ send, navigate, origin, evaluate, clickText, fill, waitFor, socket });
@@ -358,8 +378,16 @@ async function runChecks() {
     created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' };
   await evaluate(`document.querySelector('[aria-label="Profile"]').click()`);
   await waitFor(`!!document.querySelector('[aria-label="View analytics"]')`, 'mock analytics control');
-  await evaluate(`document.querySelector('[aria-label="View analytics"]').click()`);
-  await waitFor(`!!document.querySelector('[aria-label="Refresh analytics"]:not(:disabled)') && [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'View reflections' && !b.disabled)`, 'analytics dashboard');
+  const openAnalytics = async () => {
+    await evaluate(`(() => { const b = document.querySelector('[aria-label="View analytics"]'); b.focus(); b.click(); })()`);
+    await waitFor(`!!document.querySelector('[aria-label="Refresh analytics"]:not(:disabled)') &&
+      [...document.querySelectorAll('.analytics-dashboard h3')].some(h => h.textContent === 'Reflection Participation') &&
+      [...document.querySelectorAll('.analytics-ranked-list li')].some(li => li.textContent === 'Submissions1')`, 'analytics participation summary');
+    if (await evaluate(`/A sample reflection|View reflections/.test(document.body.textContent) || !!document.querySelector('.analytics-reflection-modal')`)) {
+      throw new Error('Private reflection content or controls found on dashboard');
+    }
+  };
+  await openAnalytics();
   await checkPanelSurface('.analytics-dashboard', '.analytics-dashboard-header', 'Analytics');
   const analyticsButtonsAligned = await evaluate(`(() => {
     const refresh = document.querySelector('[aria-label="Refresh analytics"]');
@@ -372,14 +400,15 @@ async function runChecks() {
   await evaluate(`document.querySelector('[aria-label="Refresh analytics"]').click()`);
   for (let i = 0; i < 50 && analyticsReads === priorAnalyticsReads; i++) await delay(100);
   if (analyticsReads === priorAnalyticsReads) throw new Error('Analytics refresh did not reload events');
-  await evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'View reflections'); b.focus(); b.click(); })()`);
-  await waitFor(`!!document.querySelector('[aria-label="Reflection responses"]')`, 'nested reflection dialog');
+  await waitFor(`!!document.querySelector('[aria-label="Refresh analytics"]:not(:disabled)')`, 'analytics refreshed');
+  await evaluate(`document.querySelector('[aria-label="Refresh analytics"]').focus()`);
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
-  await waitFor(`!document.querySelector('[aria-label="Reflection responses"]')`, 'nested reflection close');
-  if (!(await evaluate(`!!document.querySelector('[aria-label="Close analytics"]') && document.activeElement.textContent.trim() === 'View reflections'`))) {
-    throw new Error('Nested Escape closed analytics or failed to restore focus');
+  await waitFor(`!document.querySelector('[aria-label="Close analytics"]')`, 'nested analytics close');
+  if (!(await evaluate(`!!document.querySelector('[aria-label="Close profile panel"]') && document.activeElement.matches('[aria-label="View analytics"]')`))) {
+    throw new Error('Nested Escape closed profile or failed to restore focus');
   }
+  await openAnalytics();
   await evaluate(`document.querySelector('[aria-label="Close analytics"]').click()`);
   await waitFor(`!document.querySelector('[aria-label="Close analytics"]')`, 'analytics close');
   mockSavedProject = null;

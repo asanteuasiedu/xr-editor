@@ -4293,12 +4293,6 @@ select {
   font-size: 1.06rem;
 }
 
-.analytics-reflection-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .analytics-stat-chip {
   display: inline-flex;
   align-items: center;
@@ -4369,8 +4363,7 @@ select {
 }
 
 .analytics-ranked-list,
-.analytics-device-list,
-.analytics-reflection-list {
+.analytics-device-list {
   display: grid;
   gap: 12px;
   padding: 0;
@@ -4379,8 +4372,7 @@ select {
 }
 
 .analytics-ranked-list li,
-.analytics-device-list li,
-.analytics-reflection-list li {
+.analytics-device-list li {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -4392,15 +4384,12 @@ select {
 }
 
 .analytics-ranked-list strong,
-.analytics-device-list strong,
-.analytics-reflection-list strong {
+.analytics-device-list strong {
   color: rgba(248, 250, 255, 0.98);
 }
 
 .analytics-ranked-list span,
-.analytics-device-list span,
-.analytics-reflection-list span,
-.analytics-reflection-list time {
+.analytics-device-list span {
   color: rgba(211, 216, 238, 0.72);
   font-size: 0.82rem;
 }
@@ -4410,8 +4399,7 @@ select {
 }
 
 .analytics-device-copy,
-.analytics-ranked-list li > div:first-child,
-.analytics-reflection-list li > div:first-child {
+.analytics-ranked-list li > div:first-child {
   display: grid;
   gap: 4px;
 }
@@ -4482,99 +4470,6 @@ select {
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, rgba(134, 119, 255, 0.94), rgba(99, 217, 255, 0.9));
-}
-
-.analytics-reflection-list li {
-  display: grid;
-  justify-content: stretch;
-}
-
-.analytics-reflection-list p {
-  margin: 0;
-  color: rgba(238, 241, 252, 0.9);
-  line-height: 1.45;
-}
-
-.analytics-reflection-prompt {
-  color: rgba(183, 193, 227, 0.76);
-  font-style: italic;
-}
-
-.analytics-reflection-modal-backdrop {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(4, 6, 12, 0.52);
-  backdrop-filter: blur(10px);
-}
-
-.analytics-reflection-modal {
-  width: min(760px, 100%);
-  max-height: min(82vh, 880px);
-  overflow: auto;
-  padding: 22px;
-  border-radius: 28px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background:
-    linear-gradient(180deg, rgba(12, 15, 27, 0.98), rgba(8, 10, 18, 0.98));
-  box-shadow: 0 28px 64px rgba(2, 4, 10, 0.42);
-}
-
-.analytics-reflection-modal-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.analytics-reflection-modal-header h3 {
-  margin: 6px 0 0;
-  color: rgba(250, 251, 255, 0.98);
-}
-
-.analytics-reflection-modal-list {
-  display: grid;
-  gap: 14px;
-}
-
-.analytics-reflection-detail-card {
-  display: grid;
-  gap: 10px;
-  padding: 16px;
-  border-radius: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.analytics-reflection-detail-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.analytics-reflection-detail-top div {
-  display: grid;
-  gap: 4px;
-}
-
-.analytics-reflection-detail-top strong {
-  color: rgba(248, 250, 255, 0.98);
-}
-
-.analytics-reflection-detail-top span,
-.analytics-reflection-detail-top time {
-  color: rgba(211, 216, 238, 0.72);
-  font-size: 0.82rem;
-}
-
-.analytics-reflection-detail-card p {
-  margin: 0;
-  color: rgba(239, 242, 252, 0.92);
-  line-height: 1.5;
 }
 
 .analytics-heatmap-legend {
@@ -7252,19 +7147,8 @@ select {
     display: grid;
   }
 
-  .analytics-reflection-actions,
-  .analytics-reflection-modal-header,
-  .analytics-reflection-detail-top {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
   .analytics-classroom-table {
     min-width: 640px;
-  }
-
-  .analytics-reflection-modal-backdrop {
-    padding: 12px;
   }
 
   .presentation-overlay {
@@ -7732,16 +7616,14 @@ select {
 .panel-motion,
 .auth-modal-backdrop:not(.panel-motion),
 .improve-backdrop,
-.external-experience-viewer,
-.analytics-reflection-modal-backdrop {
+.external-experience-viewer {
   animation: udeesa-backdrop-enter var(--udeesa-motion-enter, 250ms) var(--udeesa-ease-enter, ease-out);
 }
 
 .panel-motion > :is(.auth-modal-card, .scene-picker-card, .analytics-dashboard, .external-experience-shell, .presentation-modal),
 .auth-modal-backdrop:not(.panel-motion) > :is(.auth-modal-card, .analytics-dashboard),
 .improve-backdrop > .improve-panel,
-.external-experience-viewer > .external-experience-shell,
-.analytics-reflection-modal-backdrop > .analytics-reflection-modal {
+.external-experience-viewer > .external-experience-shell {
   animation: udeesa-modal-enter var(--udeesa-motion-enter, 250ms) var(--udeesa-ease-enter, ease-out);
 }
 
@@ -7753,11 +7635,6 @@ select {
 .panel-motion.panel-is-exiting > :is(.auth-modal-card, .scene-picker-card, .analytics-dashboard, .external-experience-shell, .presentation-modal),
 .panel-inner-motion.panel-is-exiting {
   animation: udeesa-modal-exit var(--udeesa-motion-exit, 180ms) var(--udeesa-ease-exit, ease-in) both;
-}
-
-.analytics-reflection-modal-backdrop.panel-is-exiting {
-  pointer-events: none;
-  animation: udeesa-backdrop-exit var(--udeesa-motion-exit, 180ms) var(--udeesa-ease-exit, ease-in) both;
 }
 
 .panel-drawer-motion {
@@ -7789,20 +7666,20 @@ select {
 }
 
 :is(.auth-modal-header, .scene-picker-header, .presentation-modal-header, .analytics-dashboard-header,
-  .analytics-reflection-modal-header, .external-experience-header, .improve-header) > :first-child {
+  .external-experience-header, .improve-header) > :first-child {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 :is(.panel-header-actions, .auth-modal-header, .scene-picker-header, .presentation-modal-header,
-  .analytics-reflection-modal-header, .improve-header) > :is(.panel-icon-action, .profile-icon-action) {
+  .improve-header) > :is(.panel-icon-action, .profile-icon-action) {
   width: 42px;
   height: 42px;
   flex: 0 0 42px;
 }
 
 :is(.panel-header-actions, .auth-modal-header, .scene-picker-header, .presentation-modal-header,
-  .analytics-reflection-modal-header, .improve-header) > :is(.panel-icon-action, .profile-icon-action):active:not(:disabled) {
+  .improve-header) > :is(.panel-icon-action, .profile-icon-action):active:not(:disabled) {
   transform: scale(0.96);
 }
 
@@ -7860,11 +7737,11 @@ select {
 }
 
 @media (max-width: 640px) {
-  .auth-modal-header, .analytics-reflection-modal-header { flex-direction: row; align-items: flex-start; }
+  .auth-modal-header { flex-direction: row; align-items: flex-start; }
   .context-panel-close { width: 44px; height: 44px; }
   .auth-modal-header .auth-modal-actions-inline { width: auto; justify-content: flex-end; }
   :is(.panel-header-actions, .auth-modal-header, .scene-picker-header, .presentation-modal-header,
-    .analytics-reflection-modal-header, .improve-header) > :is(.panel-icon-action, .profile-icon-action) {
+    .improve-header) > :is(.panel-icon-action, .profile-icon-action) {
     width: 44px; height: 44px; flex-basis: 44px;
   }
   .analytics-dashboard-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
@@ -7880,12 +7757,12 @@ select {
 @media (prefers-reduced-motion: reduce) {
   .panel-motion, .panel-motion > :is(.auth-modal-card, .scene-picker-card, .analytics-dashboard, .external-experience-shell, .presentation-modal),
   .panel-motion.panel-is-exiting, .panel-motion.panel-is-exiting > :is(.auth-modal-card, .scene-picker-card, .analytics-dashboard, .external-experience-shell, .presentation-modal),
-  .panel-inner-motion.panel-is-exiting, .analytics-reflection-modal-backdrop.panel-is-exiting,
+  .panel-inner-motion.panel-is-exiting,
   .panel-drawer-motion, .panel-drawer-motion.panel-is-exiting, .scene-revision-refinement,
   .auth-modal-backdrop:not(.panel-motion), .auth-modal-backdrop:not(.panel-motion) > :is(.auth-modal-card, .analytics-dashboard),
   .improve-backdrop, .improve-backdrop > .improve-panel, .external-experience-viewer,
-  .external-experience-viewer > .external-experience-shell, .analytics-reflection-modal-backdrop,
-  .analytics-reflection-modal-backdrop > .analytics-reflection-modal, .presentation-modal, .presentation-overlay-reveal {
+  .external-experience-viewer > .external-experience-shell,
+  .presentation-modal, .presentation-overlay-reveal {
     animation: none;
   }
 }

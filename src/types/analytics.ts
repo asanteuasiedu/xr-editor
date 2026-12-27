@@ -71,15 +71,6 @@ export type ProjectAnalyticsClassroomSummary = {
   topHotspot?: string | null;
 };
 
-export type ProjectAnalyticsReflectionSummary = {
-  hotspotId: string | null;
-  hotspotTitle: string;
-  sceneName: string;
-  reflectionPrompt?: string | null;
-  responseText: string;
-  createdAt: string;
-};
-
 export type ProjectAnalyticsHeatmapPoint = {
   hotspotId: string | null;
   hotspotTitle: string;
@@ -106,8 +97,7 @@ export type ProjectAnalyticsSummary = {
   sceneReach: ProjectAnalyticsSceneReach[];
   deviceUsage: ProjectAnalyticsDeviceUsage[];
   reflectionCount: number;
-  recentReflections: ProjectAnalyticsReflectionSummary[];
-  reflectionDetails: ProjectAnalyticsReflectionSummary[];
+  reflectionCompletionCount: number;
   dailySessions: ProjectAnalyticsDailyMetric[];
   dailyAverageTime: ProjectAnalyticsDailyMetric[];
   classroomSummaries: ProjectAnalyticsClassroomSummary[];
