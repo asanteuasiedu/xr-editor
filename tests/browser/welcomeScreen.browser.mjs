@@ -131,6 +131,11 @@ async function runChecks() {
     element.focus();
   })()`);
   const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const press = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await send('Input.dispatchKeyEvent', { type, key, code: key === ' ' ? 'Space' : key, windowsVirtualKeyCode });
+    }
+  };
   // A canvas resize and ResizeObserver's first delivery both repaint a paused
   // sphere. Cross a layout/paint boundary before sampling the raw draw count.
   const settleSphere = async () => {
@@ -194,6 +199,15 @@ async function runChecks() {
   const mobile = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync('/private/tmp/xr-welcome-mobile.png', Buffer.from(mobile.data, 'base64'));
   await viewport(375, 667, true);
+  await click('.welcome-accessibility summary');
+  if (!(await evaluate(`(() => {
+    const menu = document.querySelector('.welcome-accessibility');
+    menu.scrollIntoView({ block: 'end' });
+    const b = menu.querySelector('.motion-preference').getBoundingClientRect();
+    return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight &&
+      menu.querySelector('summary').offsetHeight >= 44 && !menu.querySelector('input').checked;
+  })()`))) throw new Error('Mobile motion preference does not fit the welcome screen');
+  await click('.welcome-accessibility summary');
   await click('[aria-label="Explore"]');
   await waitFor(`!!document.querySelector('.explore-panel-header')`, 'Explore panel');
   await delay(350);
@@ -207,6 +221,10 @@ async function runChecks() {
     return { size: Math.min(parseFloat(getComputedStyle(refreshButton).width), parseFloat(getComputedStyle(refreshButton).height), parseFloat(getComputedStyle(closeButton).width), parseFloat(getComputedStyle(closeButton).height)), ordered: refresh.right <= close.left, separated: heading.right <= refresh.left, inside: close.right <= innerWidth };
   })()`);
   if (headerLayout.size < 44 || !headerLayout.ordered || !headerLayout.separated || !headerLayout.inside) throw new Error(`Explore header controls do not fit mobile layout: ${JSON.stringify(headerLayout)}`);
+  if (!(await evaluate(`document.querySelector('.explore-panel-header .panel-header-actions').childElementCount === 2 &&
+    !document.querySelector('.welcome-motion-toggle, .preview-motion, button[aria-label^="Pause"], button[aria-label^="Resume"]')`))) {
+    throw new Error('Unexpected extra motion controls in Welcome or Explore');
+  }
   const exploreBefore = await evaluate(`(() => { const header = document.querySelector('.explore-panel-header'), scroll = document.querySelector('.explore-panel-scroll'), style = getComputedStyle(header); return { top: header.getBoundingClientRect().top, separate: header.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().top + 1, transparent: style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none' }; })()`);
   if (!exploreBefore.separate || !exploreBefore.transparent) throw new Error('Explore header is not transparent and separate from scrolling');
   await evaluate(`document.querySelector('.explore-panel-scroll').scrollTop = 500`);
@@ -222,10 +240,20 @@ async function runChecks() {
   console.log('PASS: first-time desktop, tablet, and mobile welcome layouts');
 
   await viewport(1440, 900);
-  await click('[aria-label="Pause animation"]');
-  await waitFor(`!!document.querySelector('[aria-label="Resume animation"]')`, 'paused control');
+  await evaluate(`document.querySelector('.welcome-accessibility summary').focus()`);
+  await press(' ', 32);
+  await waitFor(`!!document.querySelector('.welcome-accessibility[open]')`, 'keyboard access to motion preference');
+  await press('Tab', 9);
+  if (!(await evaluate(`document.activeElement.matches('.welcome-accessibility input[type=checkbox]:focus-visible')`))) throw new Error('Tab did not reach the motion preference');
+  await press(' ', 32);
+  await waitFor(`document.activeElement.checked && localStorage.getItem('udeesa.preview-motion-paused') === 'true'`, 'saved guest preference');
+  await press('Escape', 27);
+  if (!(await evaluate(`document.activeElement.matches('.welcome-accessibility:not([open]) summary')`))) throw new Error('Escape did not return focus to Accessibility');
+  await navigate('/?restored=1');
+  await waitFor(`location.search === '?restored=1' && !!document.querySelector('.welcome-accessibility input:checked:enabled')`, 'restored guest preference');
   await delay(600);
   await settleSphere();
+  if (await evaluate('window.__sphereAnimationDraws !== 0')) throw new Error('Restored preference started an animation loop');
   const pausedFrames = await evaluate('window.__sphereFrames');
   await delay(500);
   const laterPausedFrames = await evaluate('window.__sphereFrames');
@@ -268,7 +296,9 @@ async function runChecks() {
   await send('Emulation.setTouchEmulationEnabled', { enabled: false });
   if (!(await evaluate(`document.querySelector('.particle-sphere-canvas').toDataURL() !== window.__sphereBefore`))) throw new Error('Touch interaction did not affect the sphere');
   const beforeResume = await evaluate('window.__sphereAnimationDraws');
-  await click('[aria-label="Resume animation"]');
+  await click('.welcome-accessibility summary');
+  await click('.welcome-accessibility input');
+  await click('.welcome-accessibility summary');
   await delay(300);
   if ((await evaluate('window.__sphereFrames')) <= pausedFrames) throw new Error('Sphere did not resume');
   await waitFor(`window.__sphereAnimationDraws >= ${beforeResume + 3}`, 'resumed animation frames');
@@ -337,7 +367,7 @@ async function runChecks() {
 
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await navigate();
-  await waitFor(`!!document.querySelector('[aria-label="Resume animation"]')`, 'reduced motion');
+  await waitFor(`!!document.querySelector('.welcome-accessibility input:checked:disabled')`, 'device reduced motion overrides the manual choice');
   await delay(200);
   await settleSphere();
   const reducedFrames = await evaluate('window.__sphereFrames');

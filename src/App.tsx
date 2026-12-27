@@ -5521,6 +5521,7 @@ function App() {
       />
       <UserProfilePanel
         isOpen={isMyProjectsModalOpen}
+        obscured={Boolean(analyticsProject || classroomManagerProject || isProfileModalOpen || isExploreOpen)}
         projects={cloudProjects}
         loading={cloudProjectsStatus === 'loading'}
         error={cloudProjectsError}

@@ -1,6 +1,7 @@
 import type { ChangeEvent, FormEvent } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import AuthControls from './AuthControls';
+import { MotionPreference, useReducedMotion } from './MotionPreference';
 import ParticleSphere from './ParticleSphere';
 import { CatalogIcon, SparklesIcon, UploadIcon } from './icons';
 import './CreationOnboarding.css';
@@ -41,11 +42,12 @@ function CreationOnboarding({
   onOpenProfile
 }: CreationOnboardingProps) {
   const screenRef = useRef<HTMLDivElement | null>(null);
+  const accessibilityRef = useRef<HTMLDetailsElement>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const [prompt, setPrompt] = useState('');
   const [status, setStatus] = useState<CreationOnboardingStatus>('idle');
   const [message, setMessage] = useState<string | null>(null);
-  const [animationPaused, setAnimationPaused] = useState(prefersReducedMotion);
+  const animationPaused = useReducedMotion();
 
   const trimmedPrompt = prompt.trim();
   const isBusy = status === 'loading';
@@ -53,14 +55,6 @@ function CreationOnboarding({
   useEffect(() => {
     if (isReturningHome && !isExiting) screenRef.current?.querySelector<HTMLElement>('.home-logo')?.focus({ preventScroll: true });
   }, [isReturningHome, isExiting]);
-
-  useEffect(() => {
-    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    if (!media) return;
-    const onChange = (event: MediaQueryListEvent) => setAnimationPaused(event.matches);
-    media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
-  }, []);
 
   useEffect(() => {
     if (screenRef.current) screenRef.current.inert = isExiting;
@@ -112,6 +106,10 @@ function CreationOnboarding({
       aria-modal="true"
       aria-label="Start creating with Udēēsa"
       aria-hidden={isExiting || undefined}
+      onPointerDown={event => {
+        const menu = accessibilityRef.current;
+        if (menu?.open && !menu.contains(event.target as Node)) menu.open = false;
+      }}
     >
       <header className="welcome-header">
         <div className="welcome-brand">
@@ -224,19 +222,20 @@ function CreationOnboarding({
           )}
         </p>
         <span className="welcome-interaction-hint" aria-hidden="true">Hover to stir · Click to ripple · Drag to rotate</span>
-        <button
-          type="button"
-          className="welcome-motion-toggle"
-          aria-label={animationPaused ? 'Resume animation' : 'Pause animation'}
-          title={animationPaused ? 'Resume animation' : 'Pause animation'}
-          onClick={() => setAnimationPaused((current) => !current)}
-        >
-          {animationPaused ? (
-            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
-          ) : (
-            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14" /></svg>
-          )}
-        </button>
+        <details ref={accessibilityRef} className="welcome-accessibility"
+          onBlur={event => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || !event.currentTarget.open) return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector('summary')?.focus();
+          }}>
+          <summary>Accessibility</summary>
+          <MotionPreference />
+        </details>
       </footer>
     </div>
   );

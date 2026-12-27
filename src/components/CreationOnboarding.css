@@ -175,8 +175,7 @@
   gap: 8px;
 }
 
-.welcome-action,
-.welcome-motion-toggle {
+.welcome-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -194,14 +193,13 @@
   transition: background 160ms ease, border-color 160ms ease, filter 160ms ease;
 }
 
-.welcome-action:hover:not(:disabled),
-.welcome-motion-toggle:hover {
+.welcome-action:hover:not(:disabled) {
   border-color: rgba(208, 182, 255, 0.7);
   background: #514073;
 }
 
 .welcome-action:focus-visible,
-.welcome-motion-toggle:focus-visible,
+.welcome-accessibility summary:focus-visible,
 .welcome-sign-in:focus-visible,
 .particle-sphere-canvas:focus-visible {
   outline: 2px solid #d4baff;
@@ -213,8 +211,7 @@
   cursor: not-allowed;
 }
 
-.welcome-action svg,
-.welcome-motion-toggle svg {
+.welcome-action svg {
   width: 18px;
   height: 18px;
   flex: 0 0 auto;
@@ -308,12 +305,34 @@
   white-space: nowrap;
 }
 
-.welcome-motion-toggle {
-  flex: 0 0 44px;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border-radius: 50%;
+.welcome-accessibility {
+  position: relative;
+  flex: none;
+}
+
+.welcome-accessibility summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  list-style: none;
+  color: #ccb2ff;
+  cursor: pointer;
+}
+
+.welcome-accessibility summary::-webkit-details-marker { display: none; }
+.welcome-accessibility summary:hover,
+.welcome-accessibility[open] summary { text-decoration: underline; }
+
+.welcome-accessibility .motion-preference {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: min(300px, 88vw);
+  padding: 14px 16px;
+  border: 1px solid #cbb5ff55;
+  border-radius: 14px;
+  background: #19162e;
+  box-shadow: 0 10px 32px #04020b66;
 }
 
 @media (max-width: 1050px) {
@@ -349,7 +368,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .welcome-screen { transition: none; }
-  .welcome-action, .welcome-motion-toggle { transition: none; }
+  .welcome-action { transition: none; }
   .welcome-screen-returning .welcome-header,
   .welcome-screen-returning .welcome-main,
   .welcome-screen-returning .welcome-footer { animation: none; }

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { CloseIcon, RefreshIcon } from './icons';
+import { MotionPreference } from './MotionPreference';
 import PasswordForm from './PasswordForm';
 import { usePanelPresence } from './usePanelPresence';
 
@@ -229,6 +230,7 @@ function ProfileModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => voi
             </button>
           </div>
         </form>
+        <MotionPreference />
         <details className="profile-password-section">
           <summary>Set or change password</summary>
           <p className="auth-modal-copy">Invited users can set a password here. Changing it may require signing in again on other devices.</p>

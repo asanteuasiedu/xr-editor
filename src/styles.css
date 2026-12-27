@@ -2736,6 +2736,36 @@ select {
   text-decoration: none;
 }
 
+.motion-preference {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  color: #faf9ff;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.motion-preference input {
+  flex: none;
+  margin: 0;
+  width: 20px;
+  height: 20px;
+  accent-color: #ad8dff;
+}
+
+.motion-preference input:focus-visible {
+  outline: 2px solid #d4baff;
+  outline-offset: 3px;
+}
+
+.motion-preference small {
+  display: block;
+  margin-top: 3px;
+  color: #c5c1dd;
+}
+
 .profile-password-section {
   display: grid;
   padding-top: 16px;

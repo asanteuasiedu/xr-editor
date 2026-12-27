@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-
-const reducedMotion = '(prefers-reduced-motion: reduce)';
+import { useReducedMotion } from './MotionPreference';
 
 // Delay only the decoration. Results and the live announcement use the actual request state.
 export default function ExploreParticleBar({ active, compact = false }: { active: boolean; compact?: boolean }) {
   const [visible, setVisible] = useState(false);
+  const reducedMotion = useReducedMotion();
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -16,13 +16,13 @@ export default function ExploreParticleBar({ active, compact = false }: { active
   useEffect(() => {
     if (!visible || active) return;
     // Only the last painted frame fades out. No animation loop runs during completion.
-    if (window.matchMedia(reducedMotion).matches || document.hidden) {
+    if (reducedMotion || document.hidden) {
       setVisible(false);
       return;
     }
     const timer = window.setTimeout(() => setVisible(false), 250);
     return () => window.clearTimeout(timer);
-  }, [active, visible]);
+  }, [active, visible, reducedMotion]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -38,7 +38,6 @@ export default function ExploreParticleBar({ active, compact = false }: { active
       return;
     }
 
-    const motion = window.matchMedia(reducedMotion);
     const particles = Array.from({ length: 200 }, (_, index) => ({
       start: Math.random(),
       speed: 0.065 + Math.random() * 0.12,
@@ -104,21 +103,19 @@ export default function ExploreParticleBar({ active, compact = false }: { active
       if (document.hidden) return;
       resize();
       previous = performance.now();
-      if (!motion.matches) frame = requestAnimationFrame(tick);
+      if (!reducedMotion) frame = requestAnimationFrame(tick);
     };
 
     updateActivity();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize);
     observer?.observe(canvas);
-    motion.addEventListener('change', updateActivity);
     document.addEventListener('visibilitychange', updateActivity);
     return () => {
       cancelAnimationFrame(frame);
       observer?.disconnect();
-      motion.removeEventListener('change', updateActivity);
       document.removeEventListener('visibilitychange', updateActivity);
     };
-  }, [active, visible]);
+  }, [active, visible, reducedMotion]);
 
   if (!visible) return null;
   return (

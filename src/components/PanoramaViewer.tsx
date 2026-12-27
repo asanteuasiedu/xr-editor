@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import 'pannellum/build/pannellum.js';
 import 'pannellum/build/pannellum.css';
 import type { Hotspot, HotspotPolygonPoint } from '../types/project';
+import { useReducedMotion } from './MotionPreference';
 import { particleTransitionConfig } from './transitions/particleTransitionConfig';
 import type { ParticleSceneTransitionProps } from './transitions/ParticleSceneTransition';
 import type { TransitionView } from './transitions/transitionTypes';
@@ -169,9 +170,7 @@ function PanoramaViewer({
   const [hasPanoramaError, setHasPanoramaError] = useState(false);
   const [isPanoramaLoading, setIsPanoramaLoading] = useState(false);
   const [panoramaStatus, setPanoramaStatus] = useState<{ url: string; phase: 'loading' | 'ready' | 'error' }>({ url: '', phase: 'loading' });
-  const [reducedMotion, setReducedMotion] = useState(() =>
-    particleTransitionConfig.respectReducedMotion && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-  );
+  const reducedMotion = useReducedMotion();
   const [isLoadingOverlayVisible, setIsLoadingOverlayVisible] = useState(false);
   const [editorPopoverStyle, setEditorPopoverStyle] = useState<CSSProperties | null>(null);
   const [useEditorPopoverFallback, setUseEditorPopoverFallback] = useState(false);
@@ -190,15 +189,6 @@ function PanoramaViewer({
       Math.abs(settings.roll ?? 0) < 0.01 && Math.abs(settings.horizonPitch ?? 0) < 0.01 &&
       Math.abs(settings.horizonRoll ?? 0) < 0.01);
     return { yaw: viewer.getYaw(), pitch: viewer.getPitch(), hfov: viewer.getHfov(), compatible };
-  }, []);
-
-  useEffect(() => {
-    if (!particleTransitionConfig.respectReducedMotion) return;
-    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    if (!media) return;
-    const onChange = (event: MediaQueryListEvent) => setReducedMotion(event.matches);
-    media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
   }, []);
 
   useEffect(() => {
@@ -1242,7 +1232,8 @@ function PanoramaViewer({
             </div>
           </div>
         ) : null}
-        {particleTransitionConfig.enabled && isPreviewMode && hasSceneMedia && !reducedMotion && !viewerFailed ? (
+        {particleTransitionConfig.enabled && isPreviewMode && hasSceneMedia &&
+          !(particleTransitionConfig.respectReducedMotion && reducedMotion) && !viewerFailed ? (
           <TransitionGate
             key={sceneActivationId ?? `preview-${previewEntryId}`}
             viewerContainer={containerRef}

@@ -130,7 +130,9 @@ async function runChecks() {
   for (let i = 0; i < 100; i++) { try { if ((await fetch(origin)).ok) break; } catch {} await delay(100); if (i === 99) throw new Error('Local Vite server did not start'); }
   const portServer = createNetServer(); await new Promise(resolve => portServer.listen(0, '127.0.0.1', resolve));
   const debugPort = portServer.address().port; await new Promise(resolve => portServer.close(resolve));
-  chrome = spawn(chromePath, ['--headless=new', '--no-first-run', '--disable-extensions', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', `--remote-debugging-port=${debugPort}`, `--user-data-dir=/private/tmp/xr-password-browser-${Date.now()}`, 'about:blank'], { stdio: 'ignore' });
+  const recording = process.argv.includes('--previews') && process.argv.includes('--record');
+  const graphics = recording ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+  chrome = spawn(chromePath, ['--headless=new', '--no-first-run', '--disable-extensions', ...graphics, `--remote-debugging-port=${debugPort}`, `--user-data-dir=/private/tmp/xr-password-browser-${Date.now()}`, 'about:blank'], { stdio: 'ignore' });
   let page; for (let i = 0; i < 100 && !page; i++) { try { page = (await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).find(x => x.type === 'page'); } catch {} if (!page) await delay(100); }
   if (!page) throw new Error('Chrome did not start');
   socket = new WebSocket(page.webSocketDebuggerUrl);
@@ -196,6 +198,10 @@ async function runChecks() {
   const saved = JSON.stringify({ access_token: tokenA, refresh_token: 'mock-refresh-a', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: users['student-a'] });
   const callback = (kind) => `${origin}/#access_token=${tokenB}&refresh_token=mock-refresh-b&expires_in=3600&token_type=bearer&type=${kind}`;
   await send('Page.enable'); await send('Runtime.enable');
+  if (process.argv.includes('--previews')) {
+    const { checkParticlePreviews } = await import('./particlePreviews.mjs');
+    return checkParticlePreviews({ send, navigate, origin, evaluate, clickText, fill, waitFor, socket });
+  }
   if (home) return checkHomeNavigation({ home, send, navigate, origin, evaluate, clickText, fill, waitFor, socket });
   const desktop = process.argv.includes('--desktop');
   await send('Emulation.setDeviceMetricsOverride', { width: desktop ? 1280 : 390, height: desktop ? 900 : 844, deviceScaleFactor: 1, mobile: !desktop });

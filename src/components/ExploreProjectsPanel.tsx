@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CloudProjectWithProfile } from '../types/cloudProject';
 import type { ExternalFeaturedExperience } from '../types/externalExperience';
-import { resolveExplorePreviewUrl } from '../utils/explorePreview';
 import { CloseIcon, CompassIcon, RefreshIcon, SparklesIcon } from './icons';
-import ExternalExperienceCardMedia from './ExternalExperienceCardMedia';
+import ExperienceParticlePreview, { PreviewPanel } from './ExperienceParticlePreview';
 import ExploreParticleBar from './ExploreParticleBar';
 import { usePanelPresence } from './usePanelPresence';
 import './ExploreProjectsPanel.css';
@@ -63,27 +62,6 @@ function getInitials(label: string) {
 
 function getExternalAudienceLabel(experience: ExternalFeaturedExperience) {
   return experience.targetAudience?.trim() || experience.organization?.trim() || 'Featured Experience';
-}
-
-function CommunityProjectPreview({ project }: { project: CloudProjectWithProfile }) {
-  const preview = resolveExplorePreviewUrl(project.thumbnail_url);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  if (!preview || preview === failedUrl) {
-    return (
-      <div className="profile-experience-placeholder" aria-hidden="true">
-        <span>360</span>
-      </div>
-    );
-  }
-  return (
-    <img
-      src={preview}
-      alt={project.title || 'Published experience preview'}
-      loading="lazy"
-      decoding="async"
-      onError={() => setFailedUrl(preview)}
-    />
-  );
 }
 
 type ExperienceCardProps = {
@@ -232,6 +210,7 @@ function ExploreProjectsPanel({
       aria-label="Explore published XR experiences"
       onClick={onClose}
     >
+      <PreviewPanel active={isOpen}>
       <div className="auth-modal-card explore-panel" onClick={(event) => event.stopPropagation()}>
         <div className="auth-modal-header explore-panel-header">
           <div className="auth-modal-heading">
@@ -330,7 +309,7 @@ function ExploreProjectsPanel({
                     index={index}
                     title={experience.title}
                     audience={getExternalAudienceLabel(experience)}
-                    preview={<ExternalExperienceCardMedia experience={experience} audienceLabel={getExternalAudienceLabel(experience)} />}
+                    preview={<ExperienceParticlePreview kind="featured" id={experience.id} title={experience.title} thumbnail={experience.thumbnailUrl} />}
                     onOpen={() => onOpenExternalExperience(experience)}
                   >
                     <div className="explore-card-byline">
@@ -357,7 +336,7 @@ function ExploreProjectsPanel({
                       key={project.id}
                       index={index}
                       title={project.title || 'Untitled Project'}
-                      preview={<CommunityProjectPreview project={project} />}
+                      preview={<ExperienceParticlePreview kind="community" id={project.id} title={project.title || 'Published experience preview'} thumbnail={project.thumbnail_url} />}
                       disabled={opening}
                       onOpen={() => {
                         setAction('open');
@@ -393,6 +372,7 @@ function ExploreProjectsPanel({
           )}
         </div>
       </div>
+      </PreviewPanel>
     </div>
   );
 }

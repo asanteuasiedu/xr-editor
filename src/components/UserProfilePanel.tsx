@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import ExperienceParticlePreview, { PreviewPanel } from './ExperienceParticlePreview';
 import { useAuth } from '../context/AuthContext';
 import {
   AnalyticsIcon,
@@ -18,6 +19,7 @@ import { usePanelPresence } from './usePanelPresence';
 
 type UserProfilePanelProps = {
   isOpen: boolean;
+  obscured: boolean;
   projects: SavedProjectSummary[];
   loading: boolean;
   error: string | null;
@@ -77,6 +79,7 @@ function getInitials(label: string) {
 
 function UserProfilePanel({
   isOpen,
+  obscured,
   projects,
   loading,
   error,
@@ -231,6 +234,7 @@ function UserProfilePanel({
           </div>
         </section>
 
+        <PreviewPanel active={isOpen && !obscured}>
         <section className="profile-experiences-section">
           <div className="profile-experiences-header">
             <div>
@@ -416,9 +420,7 @@ function UserProfilePanel({
                       onClick={() => onOpenProject(project.id)}
                     >
                       <div className="profile-experience-media">
-                        <div className="profile-experience-placeholder" aria-hidden="true">
-                          <span>360</span>
-                        </div>
+                        <ExperienceParticlePreview kind="saved" id={project.id} title={project.title || 'Untitled Project'} />
                         <div className="profile-experience-media-overlay" />
                         <div className="profile-experience-topline">
                           <span className={`profile-experience-status profile-experience-status-${projectStatus}`}>
@@ -492,6 +494,7 @@ function UserProfilePanel({
             </div>
           ) : null}
         </section>
+        </PreviewPanel>
         </div>
       </div>
     </div>

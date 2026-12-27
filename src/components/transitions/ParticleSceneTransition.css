@@ -30,5 +30,9 @@
   cursor: pointer;
 }
 
-.particle-scene-transition-skip:hover { background: rgba(83, 56, 137, 0.9); }
+/* Keep a keyboard and screen-reader bypass during preparation and playback. */
+.particle-scene-transition-skip:not(:focus-visible) {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
 .particle-scene-transition-skip:focus-visible { outline: 2px solid #c6a9ff; outline-offset: 3px; }

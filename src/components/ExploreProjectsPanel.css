@@ -185,10 +185,6 @@
   font-weight: 600;
 }
 
-.external-experience-fallback + .explore-card-badges {
-  display: none;
-}
-
 .explore-card-body {
   display: flex;
   flex: 1;

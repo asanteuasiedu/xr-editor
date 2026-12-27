@@ -99,6 +99,14 @@ try {
     await send('Page.navigate', { url: `${origin}${path}` });
     await waitFor('document.readyState === "complete"', 'page load');
   };
+  const press = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode,
+        text: key === 'Enter' && type === 'keyDown' ? '\r' : undefined });
+    }
+  };
+  const viewerReleased = `!document.querySelector('.particle-scene-transition') &&
+    document.querySelector('.pannellum-container')?.inert === false && !!document.querySelector('.pnlm-render-container canvas')`;
   const screenshot = async (name) => {
     const result = await send('Page.captureScreenshot', { format: 'png' });
     const buffer = Buffer.from(result.data, 'base64');
@@ -150,11 +158,15 @@ try {
   await evaluate(`localStorage.setItem('xr-editor.local-draft.v2:guest:current', 'particle-fixture'); localStorage.setItem('xr-editor.local-draft.v2:guest:project:particle-fixture', ${JSON.stringify(JSON.stringify(project))})`);
   await send('Page.reload');
   await waitFor(`!!document.querySelector('.particle-scene-transition-surface canvas')`, 'particle renderer');
+  if (!(await evaluate(`(() => {
+    const style = getComputedStyle(document.querySelector('.particle-scene-transition-skip'));
+    return style.clipPath === 'inset(50%)' && style.pointerEvents === 'none';
+  })()`))) throw new Error('The decorative bypass is visible or intercepts pointer input at rest');
   for (const [label, value] of (quick ? [] : [['00', 0], ['25', 0.24], ['50', 0.49], ['75', 0.74]])) {
     await waitFor(`Number(document.querySelector('.particle-scene-transition-surface')?.dataset.progress ?? -1) >= ${value}`, `${label}%`);
     await screenshot(label);
   }
-  await waitFor(`!document.querySelector('.particle-scene-transition')`, 'transition handoff');
+  await waitFor(viewerReleased, 'automatic transition handoff');
   await screenshot('100');
   await waitFor(`!!document.querySelector('.pnlm-hotspot-base')`, 'native scene-link hotspot');
   console.log('PASS: image-colored particle transition renders through the handoff');
@@ -174,9 +186,17 @@ try {
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: hotspot.x, y: hotspot.y, button: 'left', clickCount: 1 });
   await waitFor(`document.body.innerText.includes('Second Scene')`, 'scene-link navigation');
   await waitFor(`!!document.querySelector('.particle-scene-transition-surface canvas')`, 'second scene transition');
-  await evaluate(`document.querySelector('.particle-scene-transition-skip').click()`);
-  await waitFor(`!document.querySelector('.particle-scene-transition')`, 'skip action');
-  console.log('PASS: scene-link navigation starts a fresh transition and Skip reveals the viewer');
+  for (let i = 0; i < 25; i++) {
+    await press('Tab', 9);
+    if (await evaluate(`document.activeElement.matches('.particle-scene-transition-skip:focus-visible')`)) break;
+  }
+  if (!(await evaluate(`document.activeElement.matches('.particle-scene-transition-skip:focus-visible') &&
+    getComputedStyle(document.activeElement).clipPath === 'none' && getComputedStyle(document.activeElement).outlineStyle !== 'none'`))) {
+    throw new Error('Tab did not reveal the focused transition bypass');
+  }
+  await press('Enter', 13);
+  await waitFor(viewerReleased, 'keyboard bypass');
+  console.log('PASS: the decorative bypass is hidden at rest and operable with Tab and Enter');
 
   await waitFor(`!!window.__capturedViewer?.isLoaded() && !!document.querySelector('.pnlm-render-container canvas')`, 'second viewer');
   await evaluate(`window.__capturedViewer.lookAt(22, 37, 75, false)`);
@@ -195,8 +215,8 @@ try {
   await waitFor(`!!document.querySelector('.particle-scene-transition-surface canvas') && document.querySelector('.particle-scene-transition-surface canvas') !== window.__oldParticleCanvas`, 'replacement particle renderer');
   if (await evaluate(`window.__oldParticleCanvas.isConnected`)) throw new Error('A cancelled transition kept its canvas');
   await waitFor(`!window.__oldParticleContext || window.__oldParticleContext.isContextLost()`, 'cancelled WebGL context cleanup');
-  await evaluate(`document.querySelector('.particle-scene-transition-skip').click()`);
-  await waitFor(`!document.querySelector('.particle-scene-transition')`, 'replacement transition cleanup');
+  await press('Escape', 27);
+  await waitFor(viewerReleased, 'replacement transition cleanup');
   console.log('PASS: rapid scene changes dispose the prior canvas and WebGL context');
 
   const colors = await evaluate(`(async () => {
@@ -224,7 +244,8 @@ try {
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: cloudSeed.identifier });
   await waitFor(`!!document.querySelector('.particle-scene-transition-surface canvas')`, 'cached cloud panorama');
   if (imageRequests !== 1) throw new Error(`Cached panorama was downloaded ${imageRequests} times`);
-  await evaluate(`document.querySelector('.particle-scene-transition-skip').click()`);
+  await press('Escape', 27);
+  await waitFor(viewerReleased, 'Escape bypass on cloud scene');
   console.log('PASS: cacheable cloud image is downloaded once and reused for sampling');
 
   const classroomSlug = 'particle-test-class';
@@ -244,7 +265,7 @@ try {
     body: Buffer.from(JSON.stringify({ chunk: classroomSnapshot, nextOffset: null, version: 'a'.repeat(64) })).toString('base64') });
   await waitFor(`!document.querySelector('.classroom-route-status') && !!document.querySelector('.particle-scene-transition-surface canvas')`, 'classroom particle transition');
   if (await evaluate(`!!document.querySelector('input[placeholder="My XR Project"]')`)) throw new Error('Classroom viewer exposed editor controls');
-  await evaluate(`document.querySelector('.particle-scene-transition-skip').click()`);
+  await press('Escape', 27);
   await waitFor(`!document.querySelector('.particle-scene-transition') && !!document.querySelector('.pnlm-hotspot-base[data-hotspot-id="go-next"]')`, 'classroom hotspot after transition');
   await send('Fetch.disable');
   await navigate('/');
@@ -267,7 +288,7 @@ try {
   })()` });
   await send('Page.reload');
   await waitFor(`window.__samplingRejected`, 'simulated image sampling failure');
-  await waitFor(`!document.querySelector('.particle-scene-transition') && !!document.querySelector('.pnlm-render-container canvas')`, 'sampling failure fallback');
+  await waitFor(viewerReleased, 'sampling failure fallback');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: brokenSampling.identifier });
   console.log('PASS: sampling failure leaves the existing panorama viewer accessible');
 
@@ -280,9 +301,35 @@ try {
   })()` });
   await send('Page.reload');
   await waitFor(`window.__particleWebglRejected`, 'simulated WebGL failure');
-  await waitFor(`!document.querySelector('.particle-scene-transition') && !!document.querySelector('.pnlm-render-container canvas')`, 'WebGL failure fallback');
+  await waitFor(viewerReleased, 'WebGL failure fallback');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: brokenWebgl.identifier });
   console.log('PASS: particle WebGL failure does not block the Pannellum viewer');
+
+  const stalled = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const request = window.fetch.bind(window);
+    window.fetch = (url, options) => {
+      // Scene navigation can restore a cached URL or a data URL. Stall only
+      // the sampler's fetch, leaving the viewer's own image request intact.
+      if (!options?.signal || !['only-if-cached', 'force-cache'].includes(options.cache) ||
+          !options.headers?.Accept?.startsWith('image/')) return request(url, options);
+      window.__samplingSignal = options.signal;
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+    };
+  })()` });
+  await send('Page.reload');
+  await waitFor(`window.__samplingSignal && !!document.querySelector('.particle-scene-transition')`, 'stalled sampling');
+  await waitFor(`window.__samplingSignal.aborted && ${viewerReleased}`, 'sampling timeout releases viewer');
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: stalled.identifier });
+  console.log('PASS: a stalled particle sample times out and releases the viewer');
+
+  await evaluate(`localStorage.setItem('udeesa.preview-motion-paused', 'true')`);
+  await send('Page.reload');
+  await waitFor(`!window.__samplingSignal && ${viewerReleased}`, 'saved motion preference bypass');
+  if (await evaluate(`performance.getEntriesByType('resource').some(entry => entry.name.includes('/ParticleSceneTransition.tsx'))`)) {
+    throw new Error('Saved motion preference still loaded the particle renderer');
+  }
+  await evaluate(`localStorage.removeItem('udeesa.preview-motion-paused')`);
+  console.log('PASS: saved manual preference bypasses the decorative entrance');
 
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
