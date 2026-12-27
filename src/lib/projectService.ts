@@ -2,6 +2,7 @@ import { authConfigurationError, supabase } from './supabaseClient';
 import { isProjectMediaReference, prepareProjectMediaForCloud, PROJECT_MEDIA_PREFIX, resolveProjectMedia } from './projectMedia';
 import { downloadProjectImage, uploadProjectImage } from './projectMediaStorage';
 import { createCloudProjectId } from '../utils/cloudProjectLink';
+import { hasProjectChanges } from '../utils/projectChanges';
 import type { Project } from '../types/project';
 import type {
   CloudProject,
@@ -29,6 +30,7 @@ type UpdateCloudProjectStatusParams = {
   userId: string;
   projectId: string;
   status: 'draft' | 'published';
+  expectedUpdatedAt?: string;
 };
 
 type LoadCloudProjectParams = {
@@ -308,7 +310,17 @@ export async function saveProjectToCloud({
 
   if (error) {
     if (newProjectId && error.code === '23505') {
-      return saveProjectToCloud({ userId, project, existingProjectId: newProjectId, status, isCurrent });
+      // A previous insert may have succeeded before its response was lost.
+      // Verify that exact write instead of issuing an unconditional update.
+      const existing = await loadCloudProject({ userId, projectId: newProjectId });
+      if (isCurrent && !isCurrent()) throw new Error('The account or project changed while saving.');
+      const requested = validateProjectData(project);
+      if (requested.ok && existing.id === newProjectId && existing.user_id === userId &&
+        existing.project_data.activeSceneId === requested.value.activeSceneId &&
+        !hasProjectChanges(requested.value, existing.project_data)) {
+        return { ...existing, project_data: project };
+      }
+      throw Object.assign(new Error('The existing cloud project has different changes.'), { code: 'PROJECT_CONFLICT' });
     }
     console.error('[cloud-projects] save timing', { payloadBytes, mediaElapsedMs, databaseMs: Math.round(performance.now() - databaseStarted) });
     logProjectRequestError('insert', error, responseStatus, project);
@@ -523,16 +535,17 @@ export async function deleteCloudProject({ userId, projectId }: DeleteCloudProje
 export async function updateCloudProjectStatus({
   userId,
   projectId,
-  status
+  status,
+  expectedUpdatedAt
 }: UpdateCloudProjectStatusParams): Promise<CloudProject> {
   const client = requireSupabaseClient();
-  const { data, error } = await client
+  let update = client
     .from('projects')
     .update({ status })
     .eq('id', projectId)
-    .eq('user_id', userId)
-    .select('*')
-    .single();
+    .eq('user_id', userId);
+  if (expectedUpdatedAt) update = update.eq('updated_at', expectedUpdatedAt);
+  const { data, error } = await update.select('*').single();
 
   if (error) {
     throw error;

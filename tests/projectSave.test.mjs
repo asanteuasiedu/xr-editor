@@ -22,14 +22,19 @@ let savedPayload;
 let filters;
 let upload;
 let databaseError = null;
+let duplicateInsert = false;
 const media = new Map();
 const client = { from: () => {
+  let inserting = false;
   const query = {
-    insert(payload) { savedPayload = payload; filters = []; return query; },
-    update(payload) { savedPayload = payload; filters = []; return query; },
+    insert(payload) { inserting = true; if (!duplicateInsert) savedPayload = payload; filters = []; return query; },
+    update(payload) { savedPayload = { ...savedPayload, ...payload }; filters = []; return query; },
     select() { return query; }, eq(key, value) { filters.push([key, value]); return query; },
     abortSignal() { return query; },
-    async single() { if (databaseError) return { data: null, error: databaseError, status: 503 }; return { data: { id: savedPayload.id || 'cloud-a', user_id: savedPayload.user_id, title: savedPayload.title,
+    async single() {
+      if (inserting && duplicateInsert) return { data:null, error:{code:'23505'}, status:409 };
+      if (databaseError) return { data: null, error: databaseError, status: 503 };
+      return { data: { id: savedPayload.id || 'cloud-a', user_id: savedPayload.user_id, title: savedPayload.title,
       description: savedPayload.description, status: savedPayload.status || 'draft', project_data: savedPayload.project_data,
       thumbnail_url: savedPayload.thumbnail_url, created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }, error: null, status: 200 }; }
   };
@@ -40,7 +45,26 @@ globalThis.__projectMediaUpload = (...args) => upload(...args);
 globalThis.__projectMediaDownload = async (reference) => media.get(reference);
 const module = { exports: {} };
 new Function('module', 'exports', 'require', result.outputFiles[0].text)(module, module.exports, createRequire(import.meta.url));
-const { saveProjectToCloud, loadCloudProject, createProjectFromTemplate } = module.exports;
+const { saveProjectToCloud, loadCloudProject, updateCloudProjectStatus, createProjectFromTemplate } = module.exports;
+
+test('retry verifies a lost insert response without overwriting a newer revision', async () => {
+  const project = createProjectFromTemplate('blankTour');
+  project.scenes[0].panoramaUrl = '/scene-library/test.jpg';
+  const params = { userId:'student-a', project, newProjectId:'cloud-a' };
+  await saveProjectToCloud(params);
+  const original = savedPayload;
+  duplicateInsert = true;
+  try {
+    const saved = await saveProjectToCloud(params);
+    assert.equal(saved.id,'cloud-a');
+    assert.equal(savedPayload,original);
+    await assert.rejects(saveProjectToCloud({...params, project:{...project, name:'Conflicting'}}), {code:'PROJECT_CONFLICT'});
+    assert.equal(savedPayload,original);
+    assert.deepEqual(filters,[['id','cloud-a'],['user_id','student-a']]);
+  } finally {
+    duplicateInsert = false;
+  }
+});
 
 test('actual cloud save sends compact metadata and returns the unchanged local images', async () => {
   const project = createProjectFromTemplate('blankTour');
@@ -89,6 +113,10 @@ test('cloud updates preserve owner and optimistic-conflict filters', async () =>
   const project = createProjectFromTemplate('blankTour');
   await saveProjectToCloud({ userId: 'student-a', project, existingProjectId: 'cloud-a', expectedUpdatedAt: 'previous', isCurrent: () => true });
   assert.deepEqual(filters, [['id', 'cloud-a'], ['user_id', 'student-a'], ['updated_at', 'previous']]);
+  const content = savedPayload.project_data;
+  await updateCloudProjectStatus({ userId: 'student-a', projectId: 'cloud-a', status:'published', expectedUpdatedAt:'current' });
+  assert.deepEqual(filters, [['id', 'cloud-a'], ['user_id', 'student-a'], ['updated_at', 'current']]);
+  assert.equal(savedPayload.project_data, content);
 });
 
 test('a database timeout is not reported as a successful save and leaves local media intact', async () => {

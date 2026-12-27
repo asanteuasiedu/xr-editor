@@ -8,6 +8,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(import.meta.url);
 const result = await build({
   stdin: { contents: `export * from './src/utils/localDraft.ts';
+    export * from './src/utils/projectChanges.ts';
     export * from './src/utils/templates.ts';
     export * from './src/utils/projectOperationGuard.ts';
     export * from './src/lib/authTransitions.ts';`, resolveDir: root, loader: 'ts' },
@@ -15,6 +16,7 @@ const result = await build({
 });
 const module = { exports: {} };
 new Function('module', 'exports', 'require', result.outputFiles[0].text)(module, module.exports, require);
+const { hasProjectChanges, discardLocalDraft } = module.exports;
 const { saveLocalDraft, copyGuestDraftToUser, loadLocalDraft, clearLocalDraft, hasUnassignedLegacyDraft, createProjectFromTemplate,
   isProjectOperationCurrent, canEditOwnedProject, getAuthTransition } = module.exports;
 
@@ -29,6 +31,53 @@ function makeProject(name) {
   project.name = name;
   return project;
 }
+
+test('home compares saved authoring content, skipping camera navigation and equivalent edits', () => {
+  const saved = createProjectFromTemplate('lessonModule');
+  const scene = saved.scenes[0];
+  const question = { id:'q', type:'multipleChoice', yaw:4, pitch:3, questionPrompt:'Why?', answerOptions:['A','B'], correctAnswerIndex:0 };
+  scene.hotspots = [question];
+  assert.ok(hasProjectChanges(saved, null));
+  assert.equal(hasProjectChanges(structuredClone(saved), saved), false);
+  assert.equal(hasProjectChanges({ ...saved, activeSceneId:'another-scene' }, saved), false);
+  for (const field of ['name','description','projectObjective','targetAgeOrGradeBand','subjectOrDomain','authorOrOrganization']) {
+    assert.ok(hasProjectChanges({ ...saved, [field]:'changed' },saved),field);
+  }
+  const changedScene = patch => ({ ...saved, scenes:[{ ...scene,...patch },...saved.scenes.slice(1)] });
+  for (const patch of [{name:'Renamed'}, {panoramaUrl:'data:image/png;base64,YQ=='}, {currentRevisionId:'revision'},
+    {hotspots:[]}, {hotspots:[question, {id:'new'}]}]) assert.ok(hasProjectChanges(changedScene(patch),saved));
+  for (const patch of [{yaw:5}, {pitch:9}, {questionPrompt:'Edited'}, {correctAnswerIndex:1}, {answerOptions:['B','C']},
+    {feedbackText:'Great'}, {targetSceneId:'new'}, {imageUrl:'image'}, {url:'video'}]) {
+    assert.ok(hasProjectChanges(changedScene({hotspots:[{...question,...patch}]}),saved));
+  }
+  assert.ok(hasProjectChanges({...saved,scenes:[...saved.scenes,{...scene,id:'new'}]},saved));
+  assert.ok(hasProjectChanges({...saved,scenes:saved.scenes.slice(1)},saved));
+});
+
+test('draft recovery records cloud confirmation independently and discard respects scope and other tabs', () => {
+  const storage = new MemoryStorage();
+  globalThis.window = { localStorage:storage };
+  const project = makeProject('Shared local ID');
+  const version = {id:'cloud',updatedAt:'2026-01-01',clean:true};
+  saveLocalDraft(project,'a',version);
+  assert.deepEqual(loadLocalDraft('a').cloud,version);
+  saveLocalDraft({...project,name:'Local edits'},'a',{...version,clean:false});
+  assert.equal(loadLocalDraft('a').cloud.clean,false);
+  saveLocalDraft(project,'b');
+  saveLocalDraft(project,null);
+  const other = makeProject('Unrelated');
+  saveLocalDraft(other,'a');
+  assert.ok(discardLocalDraft(project.id,'a'));
+  assert.equal(loadLocalDraft('a').project.id,other.id);
+  assert.equal(loadLocalDraft('b').project.id,project.id);
+  assert.equal(loadLocalDraft(null).project.id,project.id);
+  const key = 'xr-editor.local-draft.v2:user:a:project:' + other.id;
+  storage.setItem(key+':revision','another tab');
+  assert.equal(discardLocalDraft(other.id,'a'),false);
+  assert.equal(saveLocalDraft({...other,name:'Late pagehide'},'a'),false);
+  assert.equal(JSON.parse(storage.getItem(key)).name,'Unrelated');
+  assert.equal(storage.getItem(key+':revision'),'another tab');
+});
 
 test('guest, account login, logout, refresh and direct switches use separate drafts', () => {
   const storage = new MemoryStorage();

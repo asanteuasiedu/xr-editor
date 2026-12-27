@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { checkHomeNavigation, createHomeFixture } from './homeNavigation.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -27,6 +28,7 @@ let mockProjectCopies = 1;
 let slowClassroomPanoramaGate = null;
 let slowClassroomPanoramaRequests = 0;
 const storedImages = new Map();
+const home = process.argv.includes('--home-only') ? createHomeFixture() : null;
 const fakeAuth = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', '*'); res.setHeader('Access-Control-Expose-Headers', 'X-Supabase-Api-Version');
@@ -37,6 +39,10 @@ const fakeAuth = createServer(async (req, res) => {
   let id; try { id = JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).sub; } catch {}
   const user = users[id];
   let body = ''; for await (const chunk of req) body += chunk;
+  if (home && url.pathname === '/rest/v1/projects') {
+    await home.respond(req.method, url.searchParams, id, body, res);
+    return;
+  }
   if (url.pathname === '/slow-classroom-panorama.jpg' && req.method === 'GET') {
     slowClassroomPanoramaRequests++;
     if (slowClassroomPanoramaGate) await slowClassroomPanoramaGate;
@@ -61,6 +67,12 @@ const fakeAuth = createServer(async (req, res) => {
     res.end('{}'); return;
   }
   if (url.pathname === '/auth/v1/token' && req.method === 'POST') {
+    if (home && JSON.parse(body).password === 'wrong') {
+      res.statusCode = 400; res.end(JSON.stringify({ message:'Invalid login credentials' })); return;
+    }
+    if (home && JSON.parse(body).email === users['student-b'].email) {
+      res.end(JSON.stringify({ access_token: makeToken('student-b'), refresh_token:'mock-refresh-b', expires_in:3600, token_type:'bearer', user:users['student-b'] })); return;
+    }
     res.end(JSON.stringify({ access_token: makeToken('student-a'), refresh_token: 'mock-refresh-a', token_type: 'bearer', expires_in: 3600, user: users['student-a'] })); return;
   }
   if (url.pathname === '/auth/v1/signup' && req.method === 'POST') { res.end(JSON.stringify({ user: users['student-a'] })); return; }
@@ -79,7 +91,7 @@ const fakeAuth = createServer(async (req, res) => {
     storedProjectContainsInlineImage = JSON.stringify(payload.project_data).includes('data:image/');
     if (!user || payload.user_id !== id) { res.statusCode = 403; res.end('{}'); return; }
     if (holdProjectResponse) await new Promise(resolve => { releaseProjectResponse = resolve; });
-    res.end(JSON.stringify({ ...payload, id: '11111111-1111-4111-8111-111111111111', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' })); return;
+    res.end(JSON.stringify({ ...payload, created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' })); return;
   }
   if (url.pathname === '/rest/v1/profiles') {
     if (req.method === 'GET') profileReads++;
@@ -113,7 +125,7 @@ const vite = spawn('npm', ['run', 'dev', '--', '--host', '127.0.0.1', '--port', 
   cwd: root, env: { ...process.env, VITE_SUPABASE_URL: `http://127.0.0.1:${authPort}`, VITE_SUPABASE_ANON_KEY: 'mock-browser-anon' }, stdio: 'ignore', detached: true
 });
 let chrome, socket;
-try {
+async function runChecks() {
   const origin = `http://127.0.0.1:${vitePort}`;
   for (let i = 0; i < 100; i++) { try { if ((await fetch(origin)).ok) break; } catch {} await delay(100); if (i === 99) throw new Error('Local Vite server did not start'); }
   const portServer = createNetServer(); await new Promise(resolve => portServer.listen(0, '127.0.0.1', resolve));
@@ -184,6 +196,7 @@ try {
   const saved = JSON.stringify({ access_token: tokenA, refresh_token: 'mock-refresh-a', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: users['student-a'] });
   const callback = (kind) => `${origin}/#access_token=${tokenB}&refresh_token=mock-refresh-b&expires_in=3600&token_type=bearer&type=${kind}`;
   await send('Page.enable'); await send('Runtime.enable');
+  if (home) return checkHomeNavigation({ home, send, navigate, origin, evaluate, clickText, fill, waitFor, socket });
   const desktop = process.argv.includes('--desktop');
   await send('Emulation.setDeviceMetricsOverride', { width: desktop ? 1280 : 390, height: desktop ? 900 : 844, deviceScaleFactor: 1, mobile: !desktop });
   await navigate(origin); await evaluate(`localStorage.setItem('sb-127-auth-token', ${JSON.stringify(saved)})`);
@@ -426,7 +439,13 @@ try {
   await evaluate(`document.querySelector('[aria-label="Sign Up"]').click()`);
   await waitFor(`!!document.querySelector('.auth-modal-form')`, 'login after logout');
   await clickText('Already have an account? Log In'); await fill('Email', 'student-a@example.test'); await fill('Password', 'mock-password'); await clickText('Log In');
+  await waitFor(`!!document.querySelector('.welcome-screen') && !!document.querySelector('.user-profile-panel')`, 'intentional login opens the profile over home');
+  if (await evaluate(`!!document.querySelector('input[placeholder="My XR Project"]')`)) throw new Error('Login automatically opened an account draft');
+  await evaluate(`document.querySelector('[aria-label="Close profile panel"]').click()`);
+  await waitFor(`!document.querySelector('.user-profile-panel')`, 'profile dismissal');
+  await send('Page.reload');
   await waitFor(`document.querySelector('input[placeholder="My XR Project"]')?.value === 'Private Draft A'`, 'account A draft after logout');
+  if (await evaluate(`!!document.querySelector('.user-profile-panel')`)) throw new Error('Restored sessions should not reopen the profile');
   if (!(await evaluate(`JSON.parse(localStorage.getItem('xr-editor.local-draft.v2:user:student-a:project:draft-a') || '{}').name === 'Private Draft A'`))) throw new Error('Guest login overwrote account A earlier draft');
   if (!(await evaluate(`localStorage.getItem('xr-editor.local-draft.v2:guest:project:draft-guest') === ${JSON.stringify(guestDraft)}`))) throw new Error('Signing in from home overwrote the guest draft');
   console.log('PASS: failed logout preserves the session; successful logout returns home without overwriting account or guest drafts');
@@ -596,6 +615,10 @@ try {
     throw new Error('A previous account prompt remained visible after logout');
   }
   console.log('PASS: profile controls refresh and logout clears a signed-in welcome prompt');
+}
+
+try {
+  await runChecks();
 } finally {
   socket?.close(); chrome?.kill('SIGTERM');
   if (vite.pid) { try { process.kill(-vite.pid, 'SIGTERM'); } catch {} }

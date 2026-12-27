@@ -8,6 +8,7 @@ type LayoutProps = {
   classroomLoading?: boolean;
   hideHeader?: boolean;
   logoSrc?: string;
+  onReturnHome?: () => void;
   headerControls?: ReactNode;
   sidebar?: ReactNode;
   contextPanel?: ReactNode;
@@ -22,11 +23,13 @@ function Layout({
   classroomLoading = false,
   hideHeader = false,
   logoSrc,
+  onReturnHome,
   headerControls,
   sidebar,
   contextPanel,
   main
 }: LayoutProps) {
+  const logo = logoSrc ? <img src={logoSrc} alt="Udēēsa logo" className="app-logo" /> : null;
   return (
     <div
       className={`app-shell app-shell-${mode} ${overlaysHidden ? 'app-shell-overlays-hidden' : ''} ${classroomLoading ? 'app-shell-classroom-loading' : ''}`}
@@ -35,7 +38,11 @@ function Layout({
       {!hideHeader ? (
         <header className="app-header">
           <div className="app-brand">
-            {logoSrc ? <img src={logoSrc} alt="Udēēsa logo" className="app-logo" /> : null}
+            {onReturnHome ? (
+              <button type="button" className="home-logo" aria-label="Udēēsa home" title="Return home" onClick={onReturnHome}>
+                {logo}
+              </button>
+            ) : logo}
             <div>
               <h1 className="app-title">{title}</h1>
               <p className="app-subtitle">{subtitle}</p>

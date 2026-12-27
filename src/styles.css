@@ -8111,3 +8111,71 @@ select {
     border-left: 1px solid rgba(255, 255, 255, 0.16);
   }
 }
+
+/* Keep the image's original footprint in both headers, with a larger hit area. */
+.home-logo {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  transition: filter var(--udeesa-motion-enter, 250ms) ease, transform var(--udeesa-motion-fast, 150ms) ease;
+}
+.home-logo::after {
+  content: '';
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+}
+@media (hover: hover) {
+  .home-logo:hover { filter: drop-shadow(0 0 8px rgba(255, 208, 105, 0.6)); transform: scale(1.03); }
+}
+.home-logo:active { transform: scale(0.98); }
+.home-logo:focus-visible, .home-confirm button:focus-visible {
+  outline: 3px solid #ffda8c;
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-logo, .home-logo:hover, .home-logo:active { transition: none; transform: none; }
+}
+
+.home-confirm { z-index: 90; padding: 12px; }
+.home-confirm .auth-modal-card {
+  width: min(580px, 100%);
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.home-confirm h2, .home-confirm p { margin: 0; }
+.home-confirm .auth-modal-copy p { margin-top: 8px; color: #ffd4bb; }
+.home-confirm-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.home-confirm-actions .ui-button { min-height: 44px; white-space: normal; }
+.home-confirm-actions .home-discard {
+  color: #ffb5c1;
+  background: rgba(255, 110, 142, 0.09);
+  border: 1px solid rgba(255, 142, 163, 0.42);
+}
+@media (max-width: 520px) {
+  .home-confirm-actions { flex-direction: column; }
+}
+@media (max-height: 440px) {
+  .home-confirm .auth-modal-card { padding: 14px 18px; gap: 10px; }
+  .home-confirm-actions .ui-button { padding: 8px 12px; }
+}
+.home-busy {
+  position: fixed;
+  z-index: 50;
+  left: 50%;
+  top: max(12px, env(safe-area-inset-top, 0px));
+  transform: translateX(-50%);
+  width: min(90vw, 460px);
+  text-align: center;
+  pointer-events: none;
+}

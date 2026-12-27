@@ -3,6 +3,7 @@ import type { CSSProperties, ChangeEvent, ReactNode, SetStateAction } from 'reac
 import Layout from './components/Layout';
 import AuthControls from './components/AuthControls';
 import AuthModal, { type AuthModalMode } from './components/AuthModal';
+import UnsavedChangesDialog from './components/UnsavedChangesDialog';
 import { getAuthTransition } from './lib/authTransitions';
 import { canEditOwnedProject, isProjectOperationCurrent, type ProjectOperationContext } from './utils/projectOperationGuard';
 import ExploreProjectsPanel from './components/ExploreProjectsPanel';
@@ -67,7 +68,8 @@ import {
   writeCloudProjectLink,
   type CloudProjectLink
 } from './utils/cloudProjectLink';
-import { clearLocalDraft, copyGuestDraftToUser, loadLocalDraft, saveLocalDraft } from './utils/localDraft';
+import { clearLocalDraft, copyGuestDraftToUser, discardLocalDraft, loadLocalDraft, saveLocalDraft } from './utils/localDraft';
+import { hasProjectChanges } from './utils/projectChanges';
 import { setLogoutHomePending, shouldShowLogoutHome } from './utils/logoutHome';
 import { featuredExternalExperiences } from './data/featuredExternalExperiences';
 import { SCENE_LIBRARY_ITEMS, STARTER_SCENE_PANORAMA_URL } from './utils/sceneLibrary';
@@ -224,6 +226,7 @@ function getFriendlyCloudProjectErrorMessage(error: unknown) {
   if (code === 'MEDIA_TOO_LARGE') return 'An image exceeds the Storage size limit. Use a smaller image or ask an administrator to review the limit.';
   if (code === 'MEDIA_UPLOAD' || code === 'MEDIA_READ') return 'An image could not be uploaded. Check your connection and Storage setup, then retry. Your local project is unchanged.';
   if (code === 'MEDIA_DOWNLOAD') return 'A saved image could not be loaded. Check your connection and access to this project.';
+  if (code === 'PGRST116' || code === 'PROJECT_CONFLICT') return 'The saved version changed or is no longer accessible. Keep your edits and check the latest version before retrying.';
 
   if (code === 'CLOUD_PROJECT_TIMEOUT' || code === '57014' || normalized.includes('timed out')) {
     return 'The project request timed out. Please try again.';
@@ -761,6 +764,12 @@ function App() {
   );
   const [isCreationOnboardingExiting, setIsCreationOnboardingExiting] = useState(false);
   const [isReturningHome, setIsReturningHome] = useState(false);
+  const [homeRequested, setHomeRequested] = useState(false);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const [homeBusy, setHomeBusy] = useState(false);
+  const homeRequestRef = useRef<ProjectOperationContext | null>(null);
+  const loginIntentRef = useRef<{ action: 'profile' | 'save'; email: string; generation: number } | null>(null);
+  const resumeGuestSaveRef = useRef<Project | null>(null);
   const [welcomeGeneration, setWelcomeGeneration] = useState(0);
   const [pendingWalkthroughAfterOnboarding, setPendingWalkthroughAfterOnboarding] = useState(false);
   const [previewEntryId, setPreviewEntryId] = useState(0);
@@ -784,6 +793,7 @@ function App() {
   const revisionImageCacheRef = useRef(new Map<string, string>());
   const projectGenerationRef = useRef(0);
   const activeCloudLinkRef = useRef<CloudProjectLink | null>(null);
+  const cloudVersionRef = useRef<{ id: string; updatedAt: string; snapshot: Project | null } | null>(null);
   const pendingCloudLinkRef = useRef<CloudProjectLink | null>(null);
   const restoredCloudLinkRef = useRef(false);
   const currentUserIdRef = useRef(user?.id ?? null);
@@ -808,6 +818,16 @@ function App() {
   const lastTrackedPreviewSceneKeyRef = useRef<string | null>(null);
   const completedProjectSessionKeyRef = useRef<string | null>(null);
   const initialClassroomSlugRef = useRef(initialClassroomSlug);
+
+  const checkpointDraft = useCallback((draft: Project, ownerId: string | null) => {
+    const link = activeCloudLinkRef.current;
+    const version = cloudVersionRef.current;
+    const linked = link?.confirmed && link.userId === ownerId && link.localProjectId === draft.id &&
+      version?.id === link.cloudProjectId;
+    return saveLocalDraft(draft, ownerId, linked && version ? {
+      id: version.id, updatedAt: version.updatedAt, clean: !hasProjectChanges(draft, version.snapshot)
+    } : undefined);
+  }, []);
 
   useLayoutEffect(() => {
     currentUserIdRef.current = user?.id ?? null;
@@ -854,6 +874,12 @@ function App() {
     }
 
     activeCloudLinkRef.current = link;
+    if (initialLoad.cloud?.id === link.cloudProjectId) {
+      cloudVersionRef.current = {
+        id: link.cloudProjectId, updatedAt: initialLoad.cloud.updatedAt,
+        snapshot: initialLoad.cloud.clean ? projectRef.current : null
+      };
+    }
     setCloudProjectId(link.cloudProjectId);
     setActiveCloudProjectOwnerId(link.userId);
     setActiveAnalyticsProjectId(link.cloudProjectId);
@@ -970,6 +996,7 @@ function App() {
   }, []);
 
   const handleCloseAuthModal = useCallback(() => {
+    loginIntentRef.current = null;
     setAuthModalMode(null);
   }, []);
 
@@ -1408,7 +1435,7 @@ function App() {
     const isViewingExternalPublishedProject =
       Boolean(viewingPublishedProjectId) && (!user?.id || viewingPublishedProjectOwnerId !== user.id);
 
-    if (isViewingExternalPublishedProject || activeClassroom) {
+    if (showCreationOnboarding || isViewingExternalPublishedProject || activeClassroom) {
       return;
     }
 
@@ -1418,21 +1445,21 @@ function App() {
 
     setSaveState('unsaved');
     const timeoutId = window.setTimeout(() => {
-      if (activeDraftOwnerRef.current !== ownerId || currentUserIdRef.current !== ownerId) return;
-      const saved = saveLocalDraft(project, ownerId);
+      if (activeDraftOwnerRef.current !== ownerId || currentUserIdRef.current !== ownerId || project !== projectRef.current) return;
+      const saved = checkpointDraft(project, ownerId);
       setSaveState(saved ? 'saved' : 'unsaved');
     }, 500);
 
     return () => window.clearTimeout(timeoutId);
-  }, [activeClassroom, project, user?.id, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+  }, [activeClassroom, checkpointDraft, project, showCreationOnboarding, user?.id, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
 
   useEffect(() => {
     const flushDraft = () => {
       const ownerId = currentUserIdRef.current;
-      if (activeDraftOwnerRef.current !== ownerId || activeClassroom ||
+      if (showCreationOnboarding || projectRef.current.id !== project.id || activeDraftOwnerRef.current !== ownerId || activeClassroom ||
         (viewingPublishedProjectId && viewingPublishedProjectOwnerId !== ownerId)) return;
       if (!ownerId && preserveGuestDraftRef.current && !projectHasValidActiveScene(projectRef.current)) return;
-      saveLocalDraft(projectRef.current, ownerId);
+      checkpointDraft(projectRef.current, ownerId);
     };
     window.addEventListener('pagehide', flushDraft);
     window.addEventListener('udeesa:before-auth-callback', flushDraft);
@@ -1440,7 +1467,7 @@ function App() {
       window.removeEventListener('pagehide', flushDraft);
       window.removeEventListener('udeesa:before-auth-callback', flushDraft);
     };
-  }, [activeClassroom, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+  }, [activeClassroom, checkpointDraft, project.id, showCreationOnboarding, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
 
   useEffect(() => {
     return () => {
@@ -2847,6 +2874,7 @@ function App() {
       nextProject: Project,
       options?: {
         cloudProjectId?: string | null;
+        cloudUpdatedAt?: string;
         activeCloudProjectOwnerId?: string | null;
         analyticsProjectId?: string | null;
         analyticsProjectOwnerId?: string | null;
@@ -2864,6 +2892,11 @@ function App() {
         (!currentUserIdRef.current || options.activeCloudProjectOwnerId !== currentUserIdRef.current)) return;
       projectGenerationRef.current += 1;
       pendingCloudLinkRef.current = null;
+      homeRequestRef.current = null;
+      setHomeRequested(false);
+      cloudVersionRef.current = options?.cloudProjectId && options.cloudUpdatedAt
+        ? { id: options.cloudProjectId, updatedAt: options.cloudUpdatedAt, snapshot: nextProject }
+        : null;
       if (options?.cloudProjectId && options.activeCloudProjectOwnerId) {
         const link: CloudProjectLink = {
           userId: options.activeCloudProjectOwnerId,
@@ -2936,10 +2969,21 @@ function App() {
     []
   );
 
-  const resetAppForLoggedOutStart = useCallback(() => {
+  // Shared editor teardown. Authentication and logout markers belong to the
+  // account transition, never to navigation through the logo.
+  const resetEditorForHome = useCallback(() => {
     const blankProject = createDefaultProject();
 
     projectGenerationRef.current += 1;
+    homeRequestRef.current = null;
+    loginIntentRef.current = null;
+    resumeGuestSaveRef.current = null;
+    setHomeRequested(false);
+    setHomeError(null);
+    setHomeBusy(false);
+    cloudVersionRef.current = null;
+    revisionImageCacheRef.current.clear();
+    exploreRequest.current?.abort();
     activeCloudLinkRef.current = null;
     pendingCloudLinkRef.current = null;
     cloudProjectsRequestIdRef.current += 1;
@@ -3034,6 +3078,11 @@ function App() {
     const { didLogout, didLogin, didSwitchUser } = getAuthTransition(previousUserId, currentUserId);
     const preservePublicView = didLogout && Boolean(activeClassroom || viewingPublishedProjectId);
     const returnHomeAfterLogout = didLogout && !preservePublicView;
+    const intent = loginIntentRef.current;
+    const action = didLogin && !activeClassroom && !viewingPublishedProjectId &&
+      intent && intent.email === user?.email?.trim().toLowerCase() && intent.generation === projectGenerationRef.current
+      ? intent.action : null;
+    if (didLogin || didLogout || didSwitchUser) loginIntentRef.current = null;
 
     previousUserIdRef.current = currentUserId;
 
@@ -3063,12 +3112,12 @@ function App() {
     }
 
     if ((didLogout && !preservePublicView) || didSwitchUser || (didLogin && !activeClassroom && !viewingPublishedProjectId && !projectHasValidActiveScene(project))) {
-      if (activeDraftOwnerRef.current === previousUserId && !activeClassroom &&
+      if (!showCreationOnboarding && activeDraftOwnerRef.current === previousUserId && !activeClassroom &&
         (!viewingPublishedProjectId || viewingPublishedProjectOwnerId === previousUserId) &&
         !(previousUserId === null && preserveGuestDraftRef.current && !projectHasValidActiveScene(projectRef.current))) {
-        saveLocalDraft(projectRef.current, previousUserId);
+        checkpointDraft(projectRef.current, previousUserId);
       }
-      resetAppForLoggedOutStart();
+      resetEditorForHome();
       activeDraftOwnerRef.current = currentUserId;
       if (didLogout || didSwitchUser) setWelcomeGeneration((current) => current + 1);
       if (returnHomeAfterLogout) {
@@ -3078,6 +3127,10 @@ function App() {
       } else if (didLogin) {
         preserveGuestDraftRef.current = false;
         setLogoutHomePending(false);
+      }
+      if (action === 'profile') {
+        handleOpenProfile();
+        return;
       }
       const nextDraft = returnHomeAfterLogout ? { restored: false, project: null } as const : loadLocalDraft(currentUserId);
       if (nextDraft.restored) {
@@ -3090,6 +3143,12 @@ function App() {
         const link = currentUserId ? readCloudProjectLink(currentUserId, nextDraft.project.id) : null;
         if (link?.confirmed) {
           activeCloudLinkRef.current = link;
+          if (nextDraft.cloud?.id === link.cloudProjectId) {
+            cloudVersionRef.current = {
+              id: link.cloudProjectId, updatedAt: nextDraft.cloud.updatedAt,
+              snapshot: nextDraft.cloud.clean ? nextDraft.project : null
+            };
+          }
           setCloudProjectId(link.cloudProjectId);
           setActiveCloudProjectOwnerId(link.userId);
           setActiveAnalyticsProjectId(link.cloudProjectId);
@@ -3107,6 +3166,14 @@ function App() {
         saveLocalDraft(projectRef.current, null);
         const copy = copyGuestDraftToUser(projectRef.current, currentUserId!);
         setProject(copy);
+        if (action === 'save' && homeRequestRef.current) {
+          homeRequestRef.current = captureProjectOperation();
+          resumeGuestSaveRef.current = copy;
+          setAuthModalMode(null);
+        } else {
+          homeRequestRef.current = null;
+          setHomeRequested(false);
+        }
       }
       preserveGuestDraftRef.current = false;
       setLogoutHomePending(false);
@@ -3124,7 +3191,7 @@ function App() {
       setAppMode('edit');
       setActiveEditSection('project');
       setIsContextPanelOpen(true);
-      setPendingWalkthroughAfterOnboarding(true);
+      setPendingWalkthroughAfterOnboarding(action !== 'save');
       return;
     }
 
@@ -3151,7 +3218,8 @@ function App() {
         setActiveAnalyticsProjectSource(null);
       }
     }
-  }, [activeClassroom, appMode, project, resetAppForLoggedOutStart, setProject, user?.id, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+  }, [activeClassroom, appMode, captureProjectOperation, checkpointDraft, handleOpenProfile, project, resetEditorForHome,
+    setProject, showCreationOnboarding, user?.email, user?.id, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
 
   const saveCurrentProject = useCallback(async (
     saveCopy = false,
@@ -3177,7 +3245,9 @@ function App() {
       return false;
     }
 
-    if (pendingEditorOperationsRef.current > 0) {
+    // An accepted scene improvement performs its own staged save.
+    const ownOperation = staged ? 1 : 0;
+    if (pendingEditorOperationsRef.current > ownOperation) {
       setCloudSaveError('Wait for the image or scene operation to finish, then save again.');
       setCloudSaveStatus('error');
       return false;
@@ -3221,7 +3291,7 @@ function App() {
     setCloudSaveStatus('saving');
     setCloudSaveError(null);
     setImportError(null);
-    if (!saveCopy) saveLocalDraft(baseSnapshot, ownerId);
+    if (!saveCopy) checkpointDraft(baseSnapshot, ownerId);
 
     let completedInCurrentProject = false;
     try {
@@ -3246,16 +3316,19 @@ function App() {
         project: saveCopy ? prepareCommunityProjectCopy(snapshot) : snapshot,
         existingProjectId,
         newProjectId: pendingLink?.cloudProjectId,
-        expectedUpdatedAt: staged?.expectedUpdatedAt,
+        expectedUpdatedAt: staged?.expectedUpdatedAt ?? (existingProjectId && cloudVersionRef.current?.id === existingProjectId
+          ? cloudVersionRef.current.updatedAt : undefined),
         isCurrent: () => projectOperationIsCurrent(operation)
       });
 
-      if (!projectOperationIsCurrent(operation) || savedProject.user_id !== ownerId) {
-        return false;
+      if (!projectOperationIsCurrent(operation)) return false;
+      if (savedProject.user_id !== ownerId || savedProject.id !== (existingProjectId ?? pendingLink?.cloudProjectId)) {
+        throw new Error('The save response did not match the current experience.');
       }
       completedInCurrentProject = true;
 
-      const hasNewerChanges = projectRef.current !== baseSnapshot || pendingEditorOperationsRef.current > 0;
+      const hasNewerChanges = projectRef.current !== baseSnapshot || pendingEditorOperationsRef.current > ownOperation;
+      cloudVersionRef.current = { id: savedProject.id, updatedAt: savedProject.updated_at, snapshot };
       const confirmedLink: CloudProjectLink = {
         userId: ownerId,
         localProjectId: snapshot.id,
@@ -3270,6 +3343,7 @@ function App() {
       if (saveCopy) {
         applyLoadedProject(savedProject.project_data, {
           cloudProjectId: savedProject.id,
+          cloudUpdatedAt: savedProject.updated_at,
           activeCloudProjectOwnerId: savedProject.user_id,
           analyticsProjectId: savedProject.id,
           analyticsProjectOwnerId: savedProject.user_id,
@@ -3291,7 +3365,7 @@ function App() {
 
       if (staged && !hasNewerChanges) setProject(savedProject.project_data);
 
-      saveLocalDraft(projectRef.current, ownerId);
+      checkpointDraft(projectRef.current, ownerId);
       if (hasNewerChanges) {
         const message = 'New changes were made while saving. Your edits are still here; save again to include them.';
         setCloudSaveError(message);
@@ -3324,6 +3398,7 @@ function App() {
     applyLoadedProject,
     canEditCurrentProject,
     captureProjectOperation,
+    checkpointDraft,
     cloudProjectId,
     isViewingOtherUsersPublishedProject,
     projectOperationIsCurrent,
@@ -3340,6 +3415,89 @@ function App() {
   const handleSaveCopyToAccount = useCallback(() => {
     void saveCurrentProject(true);
   }, [saveCurrentProject]);
+
+  const cancelReturnHome = useCallback(() => {
+    homeRequestRef.current = null;
+    resumeGuestSaveRef.current = null;
+    setHomeRequested(false);
+    setHomeError(null);
+  }, []);
+
+  const completeReturnHome = useCallback(() => {
+    resetEditorForHome();
+    setIsReturningHome(true);
+    setWelcomeGeneration(current => current + 1);
+  }, [resetEditorForHome]);
+
+  const homeBlocked = cloudSaveStatus === 'saving' || pendingEditorOperations > 0 ||
+    cloudProjectsStatus === 'loading' || (isExploreOpen && publishedProjectsLoading);
+  useEffect(() => {
+    if (!homeBlocked) setHomeBusy(false);
+  }, [homeBlocked]);
+
+  const requestReturnHome = () => {
+    if (homeRequestRef.current || isCreationOnboardingActive || activeClassroom || isBootstrappingClassroomRoute ||
+      currentUserId !== getCurrentUserId() || authModalMode) return;
+    if (homeBlocked || cloudSaveInFlightRef.current || pendingEditorOperationsRef.current > 0) {
+      setHomeBusy(true);
+      return;
+    }
+    const current = projectRef.current;
+    if (isViewingPublicProject) {
+      completeReturnHome();
+      return;
+    }
+    if (!hasProjectChanges(current, cloudVersionRef.current?.snapshot ?? null)) {
+      // A just-reverted edit might still be the last debounced recovery copy.
+      if (saveState === 'unsaved') checkpointDraft(current, currentUserId);
+      completeReturnHome();
+      return;
+    }
+    homeRequestRef.current = captureProjectOperation();
+    setHomeRequested(true);
+    setHomeError(null);
+  };
+
+  const discardAndReturnHome = () => {
+    const request = homeRequestRef.current;
+    if (!request || !projectOperationIsCurrent(request) || cloudSaveInFlightRef.current || pendingEditorOperationsRef.current) return;
+    if (!discardLocalDraft(request.projectId, request.userId)) {
+      setHomeError('The recovery draft changed or local storage is unavailable. It has been preserved. Check other tabs before continuing.');
+      return;
+    }
+    completeReturnHome();
+  };
+
+  const saveAndReturnHome = useCallback(async () => {
+    const request = homeRequestRef.current;
+    if (!request || !projectOperationIsCurrent(request) || cloudSaveInFlightRef.current) return;
+    if (!request.userId) {
+      setAuthModalMode('signIn');
+      return;
+    }
+    if (activeCloudLinkRef.current?.confirmed && !cloudVersionRef.current?.updatedAt) {
+      setHomeError('This older draft has no recorded cloud version. Cancel and export your edits before comparing them with your saved project.');
+      return;
+    }
+    const snapshot = projectRef.current;
+    setHomeError(null);
+    const saved = await saveCurrentProject();
+    if (homeRequestRef.current !== request || !projectOperationIsCurrent(request)) return;
+    if (saved && projectRef.current === snapshot && cloudVersionRef.current?.snapshot === snapshot &&
+      !pendingEditorOperationsRef.current) {
+      completeReturnHome();
+    } else if (saved) {
+      setHomeError('Your project changed during the save. Save again to include the latest changes.');
+    }
+  }, [completeReturnHome, projectOperationIsCurrent, saveCurrentProject]);
+
+  // The guest handoff creates an account-owned copy with its own local ID.
+  // Consume it once after React has committed that account and project.
+  useEffect(() => {
+    if (!homeRequested || !user || resumeGuestSaveRef.current !== project) return;
+    resumeGuestSaveRef.current = null;
+    void saveAndReturnHome();
+  }, [homeRequested, project, saveAndReturnHome, user]);
 
   const handleOpenCloudProject = useCallback(
     async (projectId: string) => {
@@ -3363,6 +3521,7 @@ function App() {
         }
         applyLoadedProject(cloudProject.project_data, {
           cloudProjectId: cloudProject.id,
+          cloudUpdatedAt: cloudProject.updated_at,
           activeCloudProjectOwnerId: cloudProject.user_id,
           analyticsProjectId: cloudProject.id,
           analyticsProjectOwnerId: cloudProject.user_id,
@@ -3407,6 +3566,7 @@ function App() {
           upsertCloudProjectInState(fullPublishedProject);
           applyLoadedProject(fullPublishedProject.project_data, {
             cloudProjectId: fullPublishedProject.id,
+            cloudUpdatedAt: fullPublishedProject.updated_at,
             activeCloudProjectOwnerId: fullPublishedProject.user_id,
             analyticsProjectId: fullPublishedProject.id,
             analyticsProjectOwnerId: fullPublishedProject.user_id,
@@ -3602,6 +3762,7 @@ function App() {
           if (currentLink?.cloudProjectId === projectId) {
             clearCloudProjectLink(currentLink.userId, currentLink.localProjectId, currentLink.cloudProjectId);
             activeCloudLinkRef.current = null;
+            cloudVersionRef.current = null;
           }
           setCloudProjectId(null);
           setActiveCloudProjectOwnerId(null);
@@ -3648,15 +3809,20 @@ function App() {
       setCloudProjectsError(null);
 
       try {
+        // Only advance the active draft's baseline for a status-only change
+        // made against the same cloud revision.
+        const version = cloudVersionRef.current;
         const updatedProject = await updateCloudProjectStatus({
           userId: user.id,
           projectId,
-          status
+          status,
+          expectedUpdatedAt: version?.id === projectId ? version.updatedAt : undefined
         });
 
         if (!projectOperationIsCurrent(operation) || updatedProject.user_id !== operation.userId) return;
 
         upsertCloudProjectInState(updatedProject);
+        if (version?.id === projectId && version === cloudVersionRef.current) version.updatedAt = updatedProject.updated_at;
 
         setAnalyticsProject((currentProject) =>
           currentProject?.id === updatedProject.id ? updatedProject : currentProject
@@ -3676,8 +3842,8 @@ function App() {
   );
 
   const keepFailedCreatedProject = useCallback((draft: Project, ownerId: string, projectId: string, error: unknown) => {
-    if (!activeClassroom && (!viewingPublishedProjectId || viewingPublishedProjectOwnerId === ownerId)) {
-      saveLocalDraft(projectRef.current, ownerId);
+    if (!showCreationOnboarding && !activeClassroom && (!viewingPublishedProjectId || viewingPublishedProjectOwnerId === ownerId)) {
+      checkpointDraft(projectRef.current, ownerId);
     }
     applyLoadedProject(draft, { appMode: 'edit', isContextPanelOpen: true, showCreationOnboarding: false });
     const pendingLink: CloudProjectLink = { userId: ownerId, localProjectId: draft.id, cloudProjectId: projectId, confirmed: false };
@@ -3687,7 +3853,7 @@ function App() {
     setIsMyProjectsModalOpen(false);
     setCloudSaveStatus('error');
     setCloudSaveError(`Your new project is still open. ${getFriendlyCloudProjectErrorMessage(error)} Retry saving.`);
-  }, [activeClassroom, applyLoadedProject, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+  }, [activeClassroom, applyLoadedProject, checkpointDraft, showCreationOnboarding, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
 
   const handleCreateProjectFromUpload = useCallback(
     async (file: File) => {
@@ -3724,6 +3890,7 @@ function App() {
         setIsMyProjectsModalOpen(false);
         applyLoadedProject(savedProject.project_data, {
           cloudProjectId: savedProject.id,
+          cloudUpdatedAt: savedProject.updated_at,
           activeCloudProjectOwnerId: savedProject.user_id,
           analyticsProjectId: savedProject.id,
           analyticsProjectOwnerId: savedProject.user_id,
@@ -3781,6 +3948,7 @@ function App() {
         setIsMyProjectsModalOpen(false);
         applyLoadedProject(savedProject.project_data, {
           cloudProjectId: savedProject.id,
+          cloudUpdatedAt: savedProject.updated_at,
           activeCloudProjectOwnerId: savedProject.user_id,
           analyticsProjectId: savedProject.id,
           analyticsProjectOwnerId: savedProject.user_id,
@@ -3812,7 +3980,7 @@ function App() {
 
     const operation = captureProjectOperation();
     try {
-      const importedProject = await importProjectFromFile(file);
+      const importedProject = await trackEditorOperation(() => importProjectFromFile(file));
       if (!projectOperationIsCurrent(operation)) return;
       applyLoadedProject(importedProject, { cloudProjectId: null, notice: null });
     } catch (error) {
@@ -3987,10 +4155,10 @@ function App() {
     if (!stillCurrent() || !link?.confirmed || link.userId !== ownerId) {
       throw new Error('The scene changed. Select the area again.');
     }
-    const result = await requestSceneImprovement({
+    const result = await trackEditorOperation(() => requestSceneImprovement({
       projectId: link.cloudProjectId, sceneId: sourceScene.id, revisionId: sourceScene.currentRevisionId ?? null,
       userId: ownerId, imageUrl: sourceScene.panoramaUrl, mask: selection.mask, prompt: selection.prompt, signal
-    });
+    }));
     if (!stillCurrent()) throw new Error('The scene changed. Select the area again.');
     return result;
   };
@@ -4448,6 +4616,7 @@ function App() {
         classroomLoading={classroomLoadState.phase === 'scene'}
         hideHeader={isCreationOnboardingActive}
         logoSrc="/branding/udeesa-logo.png"
+        onReturnHome={isBootstrappingClassroomRoute || activeClassroom ? undefined : requestReturnHome}
         headerControls={
           <div className="header-controls-cluster">
             {showSaveCopyAction ? (
@@ -4616,7 +4785,7 @@ function App() {
               onBackSceneRevision={handleBackSceneRevision}
               onRequestSceneImprovement={handleRequestSceneImprovement}
               onAcceptSceneImprovement={(scene, selection, preview) =>
-                handleAcceptSceneRevision(scene, selection.prompt, preview, { selection, expectedUpdatedAt: preview.projectUpdatedAt })}
+                trackEditorOperation(() => handleAcceptSceneRevision(scene, selection.prompt, preview, { selection, expectedUpdatedAt: preview.projectUpdatedAt }))}
               onCreateSceneFromImageFile={(file) => trackEditorOperation(() => handleCreateSceneFromImageFile(file))}
               onDeleteScene={handleDeleteScene}
               onSaveProjectToCloud={handleSaveProjectToAccount}
@@ -5305,10 +5474,33 @@ function App() {
         </div>
       }
       />
+      {homeBusy && homeBlocked && (
+        <p className="presentation-toast home-busy" role="status">
+          {cloudSaveStatus === 'saving' ? 'Saving your experience…' : 'A project operation is in progress.'} Please wait, then select Home again.
+        </p>
+      )}
+      <UnsavedChangesDialog
+        open={homeRequested && !authModalMode}
+        projectName={project.name}
+        guest={!user}
+        neverSaved={!isOwnedCloudProject}
+        saving={cloudSaveStatus === 'saving'}
+        error={homeError ?? cloudSaveError}
+        onCancel={cancelReturnHome}
+        onDiscard={discardAndReturnHome}
+        onSave={() => void saveAndReturnHome()}
+      />
       <AuthModal
         mode={authModalMode ?? 'signIn'}
         isOpen={authModalMode !== null}
         onClose={handleCloseAuthModal}
+        onAttempt={(email, mode) => {
+          const action = homeRequestRef.current ? 'save' : isCreationOnboardingActive && mode === 'signIn' ? 'profile' : null;
+          loginIntentRef.current = email && action && !user && !activeClassroom && !viewingPublishedProjectId &&
+            !isBootstrappingClassroomRoute && !pendingEditorOperationsRef.current
+            ? { email, action, generation: projectGenerationRef.current } : null;
+        }}
+        onAuthenticated={() => setAuthModalMode(null)}
         onSwitchMode={setAuthModalMode}
       />
       <ProfileModal isOpen={isProfileModalOpen} onClose={handleCloseProfileModal} />
@@ -5353,8 +5545,8 @@ function App() {
         onToggleProjectStatus={(projectId, status) => {
           void handleToggleCloudProjectStatus(projectId, status);
         }}
-        onCreateProjectFromUpload={handleCreateProjectFromUpload}
-        onCreateProjectFromPrompt={handleCreateProjectFromPrompt}
+        onCreateProjectFromUpload={file => trackEditorOperation(() => handleCreateProjectFromUpload(file))}
+        onCreateProjectFromPrompt={prompt => trackEditorOperation(() => handleCreateProjectFromPrompt(prompt))}
       />
       <ClassroomManagerPanel
         project={classroomManagerProject}

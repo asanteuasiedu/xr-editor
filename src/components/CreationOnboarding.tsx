@@ -51,6 +51,10 @@ function CreationOnboarding({
   const isBusy = status === 'loading';
 
   useEffect(() => {
+    if (isReturningHome && !isExiting) screenRef.current?.querySelector<HTMLElement>('.home-logo')?.focus({ preventScroll: true });
+  }, [isReturningHome, isExiting]);
+
+  useEffect(() => {
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     if (!media) return;
     const onChange = (event: MediaQueryListEvent) => setAnimationPaused(event.matches);
@@ -111,7 +115,10 @@ function CreationOnboarding({
     >
       <header className="welcome-header">
         <div className="welcome-brand">
-          <img src="/branding/udeesa-logo.png" alt="" className="welcome-brand-logo" />
+          <button type="button" className="home-logo" aria-label="Udēēsa home" aria-current="page" title="Home"
+            onClick={() => screenRef.current?.scrollTo({ top: 0 })}>
+            <img src="/branding/udeesa-logo.png" alt="" className="welcome-brand-logo" />
+          </button>
           <span className="welcome-brand-name">UDĒĒSA</span>
           <span className="welcome-brand-divider" aria-hidden="true" />
           <span className="welcome-brand-product">XR Editor</span>
@@ -211,9 +218,10 @@ function CreationOnboarding({
 
       <footer className="welcome-footer">
         <p>
-          Generate or select a scene to preview your experience.{' '}
-          {isAuthenticated ? 'Sign in' : <button type="button" className="welcome-sign-in" onClick={onOpenSignIn}>Sign in</button>}{' '}
-          to edit and save.
+          {isAuthenticated ? 'Create a scene or open your saved experiences from Profile.' : (
+            <>Generate or select a scene to preview your experience.{' '}
+              <button type="button" className="welcome-sign-in" onClick={onOpenSignIn}>Sign in</button> to edit and save.</>
+          )}
         </p>
         <span className="welcome-interaction-hint" aria-hidden="true">Hover to stir · Click to ripple · Drag to rotate</span>
         <button

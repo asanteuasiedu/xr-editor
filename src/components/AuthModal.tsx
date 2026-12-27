@@ -9,6 +9,8 @@ type AuthModalProps = {
   mode: AuthModalMode;
   isOpen: boolean;
   onClose: () => void;
+  onAttempt: (email: string | null, mode: AuthModalMode) => void;
+  onAuthenticated: () => void;
   onSwitchMode: (mode: AuthModalMode) => void;
 };
 
@@ -16,7 +18,7 @@ function normalizeEmail(value: string) {
   return value.trim().toLowerCase();
 }
 
-function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
+function AuthModal({ mode, isOpen, onClose, onSwitchMode, onAttempt, onAuthenticated }: AuthModalProps) {
   const panel = usePanelPresence(isOpen, onClose);
   const { signIn, signUp, requestPasswordReset, isConfigured } = useAuth();
   const [forgotPassword, setForgotPassword] = useState(false);
@@ -66,35 +68,40 @@ function AuthModal({ mode, isOpen, onClose, onSwitchMode }: AuthModalProps) {
 
     setStatus('loading');
     setMessage(null);
-    const resetRequest = forgotPassword ? ++resetRequestRef.current : null;
+    const request = ++resetRequestRef.current;
 
     try {
       if (forgotPassword) {
         await requestPasswordReset(normalizedEmail);
-        if (resetRequest !== resetRequestRef.current) return;
+        if (request !== resetRequestRef.current) return;
         setStatus('success');
         setMessage('If an account exists for this email, you will receive a password link.');
         return;
       }
+      onAttempt(normalizedEmail, mode);
       if (mode === 'signIn') {
         await signIn(normalizedEmail, passwordValue);
+        if (request !== resetRequestRef.current) return;
         setStatus('idle');
-        onClose();
+        onAuthenticated();
         return;
       }
 
       const result = await signUp(normalizedEmail, passwordValue);
+      if (request !== resetRequestRef.current) return;
 
       if (result.needsEmailConfirmation) {
+        onAttempt(null, mode);
         setStatus('success');
         setMessage('Account created. Check your email to confirm the account before logging in.');
         return;
       }
 
       setStatus('idle');
-      onClose();
+      onAuthenticated();
     } catch (error) {
-      if (resetRequest !== null && resetRequest !== resetRequestRef.current) return;
+      if (request !== resetRequestRef.current) return;
+      onAttempt(null, mode);
       setStatus('error');
       setMessage(error instanceof Error ? error.message : 'Authentication could not be completed right now.');
     }
