@@ -1,21 +1,16 @@
-import { createHmac, createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-export type ClassroomRequest = { method?: string; headers?: Record<string, string | string[] | undefined>; body?: unknown };
-export type ClassroomResponse = { setHeader?: (name: string, value: string) => void; status: (code: number) => ClassroomResponse; json: (body: unknown) => void };
-export type ClassroomRecord = { id: string; project_id: string; owner_user_id: string; name: string; share_slug: string; description: string | null; is_active: boolean; created_at: string; updated_at: string };
-export type ProjectRecord = { id: string; user_id: string; title: string; description: string | null; status: string; project_data: unknown; thumbnail_url: string | null; created_at: string; updated_at: string };
+import { learnerRecord, PROJECT_FIELDS, snapshot, type ProjectRecord } from './_learnerDelivery.js';
+export { setPrivateResponseHeaders, type DeliveryRequest as ClassroomRequest, type DeliveryResponse as ClassroomResponse } from './_learnerDelivery.js';
+import type { DeliveryRequest as ClassroomRequest, DeliveryResponse as ClassroomResponse } from './_learnerDelivery.js';
+
+export type ClassroomRecord = { id: string; project_id: string; owner_user_id: string; name: string; share_slug: string; is_active: boolean; updated_at: string };
 export type ClassroomAccess = { client: SupabaseClient; classroom: ClassroomRecord; project: ProjectRecord };
 
 export class ClassroomAccessError extends Error {
   constructor(public statusCode: number) { super('Classroom access unavailable.'); }
-}
-
-export function setPrivateResponseHeaders(response: ClassroomResponse) {
-  response.setHeader?.('Cache-Control', 'no-store, private, max-age=0');
-  response.setHeader?.('Referrer-Policy', 'no-referrer');
-  response.setHeader?.('X-Content-Type-Options', 'nosniff');
 }
 
 export function parseClassroomBody(body: unknown): Record<string, unknown> | null {
@@ -50,13 +45,13 @@ export async function authorizeClassroom(request: ClassroomRequest, slug: string
   if (limit.error || typeof limit.data !== 'boolean') throw new ClassroomAccessError(503);
   if (!limit.data) throw new ClassroomAccessError(429);
   const classroomResult = await client.from('project_classrooms')
-    .select('id,project_id,owner_user_id,name,share_slug,description,is_active,created_at,updated_at')
+    .select('id,project_id,owner_user_id,name,share_slug,is_active,updated_at')
     .eq('share_slug', slug).eq('is_active', true).maybeSingle();
   if (classroomResult.error) throw new ClassroomAccessError(503);
   if (!classroomResult.data) throw new ClassroomAccessError(404);
   const classroom = classroomResult.data as ClassroomRecord;
   const projectResult = await client.from('projects')
-    .select('id,user_id,title,description,status,project_data,thumbnail_url,created_at,updated_at')
+    .select(PROJECT_FIELDS)
     .eq('id', classroom.project_id).maybeSingle();
   if (projectResult.error) throw new ClassroomAccessError(503);
   const project = projectResult.data as ProjectRecord | null;
@@ -67,10 +62,6 @@ export async function authorizeClassroom(request: ClassroomRequest, slug: string
   return { client, classroom, project };
 }
 
-function object(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
 export function authorizedMediaPath(project: ProjectRecord, reference: unknown): string | null {
   const prefix = 'supabase-storage://scene-revisions/';
   if (typeof reference !== 'string' || !reference.startsWith(prefix) || reference.length > 512) return null;
@@ -79,24 +70,21 @@ export function authorizedMediaPath(project: ProjectRecord, reference: unknown):
   if ((parts.length !== 2 && parts.length !== 3) || parts[0] !== project.user_id ||
     !parts.every((part) => /^[a-zA-Z0-9_-]{1,128}$/.test(part)) ||
     (parts.length === 3 && (parts[1] !== project.id || !/^[0-9a-f]{64}$/.test(parts[2])))) return null;
-  const data = object(project.project_data);
-  if (!Array.isArray(data?.scenes)) return null;
-  const found = data.scenes.some((value: unknown) => {
-    const scene = object(value);
-    if (!scene) return false;
-    if (scene.panoramaUrl === reference) return true;
-    if (Array.isArray(scene.hotspots) && scene.hotspots.some((item: unknown) => object(item)?.imageUrl === reference)) return true;
-    return Array.isArray(scene.imageRevisions) && scene.imageRevisions.some((item: unknown) => {
-      const revision = object(item);
-      return revision?.imageUrl === reference || object(revision?.selection)?.maskUrl === reference;
-    });
-  });
+  // Only an active panorama or an image zone in the authorized server
+  // snapshot can be signed. History, inactive image fields and masks are private.
+  const data = learnerRecord(project).project_data;
+  const found = data.scenes.some(scene => scene.panoramaUrl === reference ||
+    scene.hotspots.some(zone => zone.type === 'image' && zone.imageUrl === reference));
   return found ? path : null;
 }
 
 export function projectSnapshot(classroom: ClassroomRecord, project: ProjectRecord): { content: string; version: string } {
-  const content = JSON.stringify({ classroom, project });
-  return { content, version: createHash('sha256').update(content).digest('hex') };
+  const room = {
+    id: classroom.id, project_id: classroom.project_id, owner_user_id: classroom.owner_user_id,
+    name: classroom.name, share_slug: classroom.share_slug, is_active: classroom.is_active
+  };
+  const delivery = { classroom: room, project: learnerRecord(project) };
+  return snapshot(delivery, [classroom.updated_at, project.updated_at, project.title]);
 }
 
 export async function assertClassroomUnchanged({ client, classroom, project }: ClassroomAccess): Promise<void> {
@@ -106,6 +94,7 @@ export async function assertClassroomUnchanged({ client, classroom, project }: C
   ]);
   if (freshClassroom.error || freshProject.error) throw new ClassroomAccessError(503);
   if (!freshClassroom.data || !freshProject.data || !freshClassroom.data.is_active ||
+    freshClassroom.data.id !== classroom.id || freshProject.data.id !== project.id || freshProject.data.status !== project.status ||
     freshClassroom.data.share_slug !== classroom.share_slug || freshClassroom.data.project_id !== project.id ||
     freshClassroom.data.owner_user_id !== project.user_id || freshClassroom.data.updated_at !== classroom.updated_at ||
     freshProject.data.user_id !== project.user_id || freshProject.data.updated_at !== project.updated_at ||

@@ -17,22 +17,26 @@ function instrument() {
   window.fetch = async (input, options) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (url.pathname === '/rest/v1/public_creator_profiles') return Response.json([]);
-    if (url.pathname !== '/rest/v1/projects') return request(input, options);
+    const learner = url.pathname === '/api/published-project';
+    if (!learner && url.pathname !== '/rest/v1/projects') return request(input, options);
     const query = url.searchParams;
-    const published = !!query.get('status');
+    const published = learner || !!query.get('status');
     const rows = Array.from({length:probe.count}, (_, i) => ({
       id: 'project-' + i, title: titles[i % titles.length], user_id: published ? 'community' : 'student-a',
       updated_at:'2026-11-10', created_at:'2026-11-07', status: published || i % 2 ? 'published' : 'draft',
       ...(published ? {thumbnail_url: ['/scene-library/starry-night-moon.jpg', 'https://private.invalid/secret.jpg',
         'data:image/png;base64,not-a-thumbnail', null][i % 4]} : {})
     }));
-    const id = query.get('id')?.slice(3);
+    const id = learner ? JSON.parse(options.body).projectId : query.get('id')?.slice(3);
+    if (id && published && !learner) throw new Error('Unexpected direct public detail');
     if (id) {
       probe.details.push(id);
-      return Response.json({...rows.find(row => row.id === id), project_data:{
+      const project = {...rows.find(row => row.id === id), project_data:{
         id, name:'Coastal habitats', activeSceneId:'main', scenes:[{id:'main', name:'Main',
           mediaType:'image', panoramaUrl:'/scene-library/starry-night-moon.jpg', hotspots:[]}]
-      }});
+      }};
+      // Public selection receives the projected chunk. Owner selection still uses Supabase.
+      return Response.json(learner ? { chunk: JSON.stringify({ project }), nextOffset: null, version: 'a'.repeat(64) } : project);
     }
     probe.lists.push({published, select:query.get('select')});
     return Response.json(rows);

@@ -11,12 +11,12 @@ import type {
   ZoneIntent,
   ZoneInteractionType,
   ZoneType
-} from '../types/project';
+} from '../types/project.js';
 import {
   DEFAULT_REFLECTION_PLACEHOLDER as DEFAULT_REFLECTION_PLACEHOLDER_VALUE,
   DEFAULT_REFLECTION_PROMPT as DEFAULT_REFLECTION_PROMPT_VALUE,
   getDefaultZoneMetadata
-} from '../types/project';
+} from '../types/project.js';
 
 type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -403,7 +403,7 @@ function validateHotspot(value: unknown, sceneIndex: number, hotspotIndex: numbe
     sceneIndex,
     hotspotIndex
   );
-  if (!checkedFeedbackRewardState.ok) {
+  if (checkedFeedbackRewardState.ok === false) {
     return checkedFeedbackRewardState;
   }
   const zoneType = isOneOf(value.zoneType, zoneTypes) ? value.zoneType : defaultZoneMetadata.zoneType;
@@ -433,13 +433,13 @@ function validateHotspot(value: unknown, sceneIndex: number, hotspotIndex: numbe
       yaw: Number(yaw.toFixed(2)),
       pitch: Number(pitch.toFixed(2)),
       polygonPoints,
-      targetSceneId: type === 'sceneLink' ? targetSceneId : undefined,
-      url: type === 'externalLink' ? url : undefined,
-      imageUrl: type === 'image' ? imageUrl : undefined,
-      questionPrompt: type === 'multipleChoice' ? questionPrompt : undefined,
+      targetSceneId: type === 'sceneLink' && typeof targetSceneId === 'string' ? targetSceneId : undefined,
+      url: type === 'externalLink' && typeof url === 'string' ? url : undefined,
+      imageUrl: type === 'image' && typeof imageUrl === 'string' ? imageUrl : undefined,
+      questionPrompt: type === 'multipleChoice' && typeof questionPrompt === 'string' ? questionPrompt : undefined,
       answerOptions: type === 'multipleChoice' ? validatedAnswerOptions : undefined,
       correctAnswerIndex: type === 'multipleChoice' ? validatedCorrectAnswerIndex : undefined,
-      feedbackText: type === 'multipleChoice' ? feedbackText : undefined,
+      feedbackText: type === 'multipleChoice' && typeof feedbackText === 'string' ? feedbackText : undefined,
       reflectionPrompt: type === 'reflection' ? normalizedReflectionPrompt : undefined,
       reflectionPlaceholder: type === 'reflection' ? normalizedReflectionPlaceholder : undefined
     }
@@ -566,7 +566,7 @@ function validateScene(value: unknown, sceneIndex: number): ValidationResult<Sce
   const hotspots: Hotspot[] = [];
   for (let hotspotIndex = 0; hotspotIndex < value.hotspots.length; hotspotIndex += 1) {
     const checked = validateHotspot(value.hotspots[hotspotIndex], sceneIndex, hotspotIndex);
-    if (!checked.ok) {
+    if (checked.ok === false) {
       return checked;
     }
     hotspots.push(checked.value);
@@ -635,7 +635,7 @@ export function validateProjectData(value: unknown): ValidationResult<Project> {
   const scenes: Scene[] = [];
   for (let sceneIndex = 0; sceneIndex < value.scenes.length; sceneIndex += 1) {
     const checkedScene = validateScene(value.scenes[sceneIndex], sceneIndex);
-    if (!checkedScene.ok) {
+    if (checkedScene.ok === false) {
       return checkedScene;
     }
     scenes.push(checkedScene.value);
@@ -677,8 +677,8 @@ export function validateProjectData(value: unknown): ValidationResult<Project> {
     value: {
       id: value.id,
       name: value.name,
-      description: value.description,
-      authorOrOrganization: value.authorOrOrganization,
+      description: typeof value.description === 'string' ? value.description : undefined,
+      authorOrOrganization: typeof value.authorOrOrganization === 'string' ? value.authorOrOrganization : undefined,
       projectObjective:
         typeof value.projectObjective === 'string'
           ? value.projectObjective

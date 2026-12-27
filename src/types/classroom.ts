@@ -1,4 +1,4 @@
-import type { CloudProject } from './cloudProject';
+import type { LearnerProjectRecord } from '../utils/learnerProject';
 
 export type ProjectClassroom = {
   id: string;
@@ -19,7 +19,10 @@ export type CreateProjectClassroomInput = {
   description?: string;
 };
 
+export type LearnerClassroom = Pick<ProjectClassroom,
+  'id' | 'project_id' | 'owner_user_id' | 'name' | 'share_slug' | 'is_active'>;
+
 export type ClassroomProjectLoadResult = {
-  classroom: ProjectClassroom;
-  project: CloudProject;
+  classroom: LearnerClassroom;
+  project: LearnerProjectRecord;
 };

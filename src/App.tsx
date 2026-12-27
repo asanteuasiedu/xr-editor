@@ -46,7 +46,8 @@ import { resolveProjectMedia } from './lib/projectMedia';
 import { downloadProjectImage } from './lib/projectMediaStorage';
 import { improveMaskToDataUrl, requestSceneImprovement, type ImprovePreview } from './lib/sceneImproveService';
 import type { ProjectAnalyticsEvent } from './types/analytics';
-import type { ProjectClassroom } from './types/classroom';
+import { isLearnerProject } from './utils/learnerProject';
+import type { LearnerClassroom, ProjectClassroom } from './types/classroom';
 import type { CloudProject, CloudProjectAnalytics, CloudProjectWithProfile, SavedProjectSummary } from './types/cloudProject';
 import type { ExternalFeaturedExperience } from './types/externalExperience';
 import type { SceneImprovementSelection } from './types/sceneImprovement';
@@ -153,17 +154,6 @@ function createDefaultProject(): Project {
 
 function getActiveSceneFromProject(project: Project) {
   return project.scenes.find((scene) => scene.id === project.activeSceneId) ?? project.scenes[0] ?? null;
-}
-
-function prepareCommunityProjectCopy(project: Project): Project {
-  return {
-    ...project,
-    scenes: project.scenes.map((scene) => ({
-      ...scene,
-      currentRevisionId: undefined,
-      imageRevisions: undefined
-    }))
-  };
 }
 
 function projectHasValidActiveScene(project: Project) {
@@ -497,17 +487,6 @@ function deriveSceneNameFromFile(file: File, fallbackName: string) {
   return trimmedName || fallbackName;
 }
 
-function deriveProjectNameFromPrompt(prompt: string) {
-  const trimmed = prompt.trim();
-  if (!trimmed) {
-    return 'Generated XR Project';
-  }
-
-  const words = trimmed.split(/\s+/).slice(0, 7);
-  const label = words.join(' ').trim();
-  return label ? label.charAt(0).toUpperCase() + label.slice(1) : 'Generated XR Project';
-}
-
 function buildFreshProjectFromPanorama(params: {
   panoramaUrl: string;
   projectName: string;
@@ -522,8 +501,8 @@ function buildFreshProjectFromPanorama(params: {
   return {
     ...baseProject,
     name: normalizedProjectName,
-    description: trimmedGenerationPrompt || baseProject.description,
-    projectObjective: trimmedGenerationPrompt || baseProject.projectObjective,
+    // A generation instruction is private authoring data, even for a new draft.
+    description: trimmedGenerationPrompt ? '' : baseProject.description,
     scenes: baseProject.scenes.map((scene) =>
       scene.id === activeSceneId
         ? trimmedGenerationPrompt ? initializeGeneratedScene({
@@ -735,7 +714,7 @@ function App() {
   const [publishedProjectsError, setPublishedProjectsError] = useState<string | null>(null);
   const [viewingPublishedProjectId, setViewingPublishedProjectId] = useState<string | null>(null);
   const [viewingPublishedProjectOwnerId, setViewingPublishedProjectOwnerId] = useState<string | null>(null);
-  const [activeClassroom, setActiveClassroom] = useState<ProjectClassroom | null>(null);
+  const [activeClassroom, setActiveClassroom] = useState<LearnerClassroom | null>(null);
   const [analyticsProject, setAnalyticsProject] = useState<CloudProjectAnalytics | null>(null);
   const [analyticsEvents, setAnalyticsEvents] = useState<ProjectAnalyticsEvent[]>([]);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -1432,12 +1411,7 @@ function App() {
       return;
     }
 
-    const isViewingExternalPublishedProject =
-      Boolean(viewingPublishedProjectId) && (!user?.id || viewingPublishedProjectOwnerId !== user.id);
-
-    if (showCreationOnboarding || isViewingExternalPublishedProject || activeClassroom) {
-      return;
-    }
+    if (showCreationOnboarding || viewingPublishedProjectId || activeClassroom) return;
 
     const ownerId = user?.id ?? null;
     if (activeDraftOwnerRef.current !== ownerId || currentUserIdRef.current !== ownerId) return;
@@ -1451,13 +1425,12 @@ function App() {
     }, 500);
 
     return () => window.clearTimeout(timeoutId);
-  }, [activeClassroom, checkpointDraft, project, showCreationOnboarding, user?.id, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+  }, [activeClassroom, checkpointDraft, project, showCreationOnboarding, user?.id, viewingPublishedProjectId]);
 
   useEffect(() => {
     const flushDraft = () => {
       const ownerId = currentUserIdRef.current;
-      if (showCreationOnboarding || projectRef.current.id !== project.id || activeDraftOwnerRef.current !== ownerId || activeClassroom ||
-        (viewingPublishedProjectId && viewingPublishedProjectOwnerId !== ownerId)) return;
+      if (showCreationOnboarding || projectRef.current.id !== project.id || activeDraftOwnerRef.current !== ownerId || activeClassroom || viewingPublishedProjectId) return;
       if (!ownerId && preserveGuestDraftRef.current && !projectHasValidActiveScene(projectRef.current)) return;
       checkpointDraft(projectRef.current, ownerId);
     };
@@ -1467,7 +1440,7 @@ function App() {
       window.removeEventListener('pagehide', flushDraft);
       window.removeEventListener('udeesa:before-auth-callback', flushDraft);
     };
-  }, [activeClassroom, checkpointDraft, project.id, showCreationOnboarding, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+  }, [activeClassroom, checkpointDraft, project.id, showCreationOnboarding, viewingPublishedProjectId]);
 
   useEffect(() => {
     return () => {
@@ -1497,8 +1470,7 @@ function App() {
   );
   const canEditCurrentProject =
     canEditOwnedProject(currentUserId, cloudProjectId, activeCloudProjectOwnerId) &&
-    !isViewingClassroomProject &&
-    (!isViewingPublishedProject || viewingPublishedProjectOwnerId === currentUserId || isOwnedCloudProject);
+    !isViewingClassroomProject && !isViewingPublishedProject && !isLearnerProject(project);
   const previousRevision = getPreviousImageRevision(activeScene);
   const previousRevisionReady = Boolean(
     previousRevision && previousRevisionImage &&
@@ -2866,7 +2838,7 @@ function App() {
         analyticsProjectId?: string | null;
         analyticsProjectOwnerId?: string | null;
         analyticsProjectSource?: AnalyticsProjectSource;
-        activeClassroom?: ProjectClassroom | null;
+        activeClassroom?: LearnerClassroom | null;
         notice?: string | null;
         viewingPublishedProjectId?: string | null;
         viewingPublishedProjectOwnerId?: string | null;
@@ -2875,6 +2847,8 @@ function App() {
         showCreationOnboarding?: boolean;
       }
     ) => {
+      if (isLearnerProject(nextProject) && (options?.cloudProjectId || options?.appMode !== 'preview' ||
+          (!options.activeClassroom && !options.viewingPublishedProjectId))) return;
       if (options?.cloudProjectId &&
         (!currentUserIdRef.current || options.activeCloudProjectOwnerId !== currentUserIdRef.current)) return;
       projectGenerationRef.current += 1;
@@ -3100,7 +3074,7 @@ function App() {
 
     if ((didLogout && !preservePublicView) || didSwitchUser || (didLogin && !activeClassroom && !viewingPublishedProjectId && !projectHasValidActiveScene(project))) {
       if (!showCreationOnboarding && activeDraftOwnerRef.current === previousUserId && !activeClassroom &&
-        (!viewingPublishedProjectId || viewingPublishedProjectOwnerId === previousUserId) &&
+        !viewingPublishedProjectId &&
         !(previousUserId === null && preserveGuestDraftRef.current && !projectHasValidActiveScene(projectRef.current))) {
         checkpointDraft(projectRef.current, previousUserId);
       }
@@ -3206,7 +3180,7 @@ function App() {
       }
     }
   }, [activeClassroom, appMode, captureProjectOperation, checkpointDraft, handleOpenProfile, project, resetEditorForHome,
-    setProject, showCreationOnboarding, user?.email, user?.id, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+    setProject, showCreationOnboarding, user?.email, user?.id, viewingPublishedProjectId]);
 
   const saveCurrentProject = useCallback(async (
     saveCopy = false,
@@ -3295,12 +3269,14 @@ function App() {
               confirmed: false
             };
         pendingCloudLinkRef.current = pendingLink;
-        writeCloudProjectLink(pendingLink);
+        if (!saveCopy) writeCloudProjectLink(pendingLink);
       }
 
       const savedProject = await saveProjectToCloud({
         userId: ownerId,
-        project: saveCopy ? prepareCommunityProjectCopy(snapshot) : snapshot,
+        // Only an explicit copy becomes a new editable project. Normalization
+        // removes the delivery marker, and a fresh ID isolates local recovery.
+        project: saveCopy ? { ...validation.value, id: pendingLink!.cloudProjectId } : snapshot,
         existingProjectId,
         newProjectId: pendingLink?.cloudProjectId,
         expectedUpdatedAt: staged?.expectedUpdatedAt ?? (existingProjectId && cloudVersionRef.current?.id === existingProjectId
@@ -3318,7 +3294,7 @@ function App() {
       cloudVersionRef.current = { id: savedProject.id, updatedAt: savedProject.updated_at, snapshot };
       const confirmedLink: CloudProjectLink = {
         userId: ownerId,
-        localProjectId: snapshot.id,
+        localProjectId: savedProject.project_data.id,
         cloudProjectId: savedProject.id,
         confirmed: true
       };
@@ -3544,12 +3520,13 @@ function App() {
       setPublishedProjectsLoading(true);
 
       try {
-        const fullPublishedProject = await loadPublishedProjectById(publishedProject.id);
-        if (!isCurrent()) return;
-        setPublishedProjectsLoading(false);
-        const isOwner = Boolean(operation.userId && operation.userId === fullPublishedProject.user_id);
-
-        if (isOwner) {
+        if (operation.userId && operation.userId === publishedProject.user_id) {
+          // Owner selection uses the authenticated, owner-filtered editor path.
+          const fullPublishedProject = await loadCloudProject({
+            userId: operation.userId, projectId: publishedProject.id, publishedOnly: true, signal: request.signal
+          });
+          if (!isCurrent()) return;
+          setPublishedProjectsLoading(false);
           upsertCloudProjectInState(fullPublishedProject);
           applyLoadedProject(fullPublishedProject.project_data, {
             cloudProjectId: fullPublishedProject.id,
@@ -3566,18 +3543,18 @@ function App() {
             showCreationOnboarding: !projectHasValidActiveScene(fullPublishedProject.project_data)
           });
         } else {
-          applyLoadedProject(fullPublishedProject.project_data, {
-            cloudProjectId: null,
-            activeCloudProjectOwnerId: null,
-            analyticsProjectId: fullPublishedProject.id,
-            analyticsProjectOwnerId: fullPublishedProject.user_id,
+          const experience = await loadPublishedProjectById(publishedProject.id, request.signal);
+          if (!isCurrent()) return;
+          setPublishedProjectsLoading(false);
+          applyLoadedProject(experience.project_data, {
+            analyticsProjectId: experience.id,
+            analyticsProjectOwnerId: experience.user_id,
             analyticsProjectSource: 'explore',
-            notice:
-              user?.id
-                ? `Viewing "${fullPublishedProject.title || 'Untitled Project'}" from Explore. Save a copy to edit your own version.`
-                : `Viewing "${fullPublishedProject.title || 'Untitled Project'}" from Explore. Sign in to save a copy and edit.`,
-            viewingPublishedProjectId: fullPublishedProject.id,
-            viewingPublishedProjectOwnerId: fullPublishedProject.user_id,
+            notice: user?.id
+              ? `Viewing "${experience.title}" from Explore. Save a copy to edit your own version.`
+              : `Viewing "${experience.title}" from Explore. Sign in to save a copy and edit.`,
+            viewingPublishedProjectId: experience.id,
+            viewingPublishedProjectOwnerId: experience.user_id,
             appMode: 'preview',
             isContextPanelOpen: false,
             showCreationOnboarding: false
@@ -3829,7 +3806,7 @@ function App() {
   );
 
   const keepFailedCreatedProject = useCallback((draft: Project, ownerId: string, projectId: string, error: unknown) => {
-    if (!showCreationOnboarding && !activeClassroom && (!viewingPublishedProjectId || viewingPublishedProjectOwnerId === ownerId)) {
+    if (!showCreationOnboarding && !activeClassroom && !viewingPublishedProjectId) {
       checkpointDraft(projectRef.current, ownerId);
     }
     applyLoadedProject(draft, { appMode: 'edit', isContextPanelOpen: true, showCreationOnboarding: false });
@@ -3840,7 +3817,7 @@ function App() {
     setIsMyProjectsModalOpen(false);
     setCloudSaveStatus('error');
     setCloudSaveError(`Your new project is still open. ${getFriendlyCloudProjectErrorMessage(error)} Retry saving.`);
-  }, [activeClassroom, applyLoadedProject, checkpointDraft, showCreationOnboarding, viewingPublishedProjectId, viewingPublishedProjectOwnerId]);
+  }, [activeClassroom, applyLoadedProject, checkpointDraft, showCreationOnboarding, viewingPublishedProjectId]);
 
   const handleCreateProjectFromUpload = useCallback(
     async (file: File) => {
@@ -3917,7 +3894,7 @@ function App() {
         if (!projectOperationIsCurrent(operation)) return;
         nextProject = buildFreshProjectFromPanorama({
           panoramaUrl: result.imageDataUrl,
-          projectName: deriveProjectNameFromPrompt(trimmedPrompt),
+          projectName: 'Generated XR Project',
           generationPrompt: trimmedPrompt,
           model: result.model
         });
@@ -4497,7 +4474,9 @@ function App() {
         : null;
 
   const viewerInteractionMode = appMode === 'preview' || !canEditCurrentProject ? 'idle' : placementMode.type;
-  const canShowModeToggle = canEditCurrentProject;
+  // The owner may have signed in after opening a learner view as a guest.
+  // Fetch the full editable record before allowing the switch back to editing.
+  const canShowModeToggle = canEditCurrentProject || isViewingOwnedPublishedProject;
   const modeToggleLabel = appMode === 'edit' ? 'Present project' : 'Return to edit mode';
   const modeToggleAction =
     appMode === 'edit'
@@ -4635,7 +4614,8 @@ function App() {
                   }`}
                   aria-label={modeToggleLabel}
                   title={modeToggleLabel}
-                  onClick={modeToggleAction}
+                  onClick={isViewingOwnedPublishedProject && viewingPublishedProjectId
+                    ? () => void handleOpenCloudProject(viewingPublishedProjectId) : modeToggleAction}
                 >
                   {appMode === 'edit' ? <PresentIcon aria-hidden="true" /> : <EditIcon aria-hidden="true" />}
                 </button>

@@ -29,7 +29,8 @@ let slowClassroomPanoramaGate = null;
 let slowClassroomPanoramaRequests = 0;
 const storedImages = new Map();
 const privacy = process.argv.includes('--reflection-privacy') ? { events: [], reads: [], historical: [] } : null;
-const home = process.argv.includes('--home-only') || privacy ? createHomeFixture() : null;
+const learnerDelivery = process.argv.includes('--learner-delivery');
+const home = process.argv.includes('--home-only') || privacy || learnerDelivery ? createHomeFixture() : null;
 const fakeAuth = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', '*'); res.setHeader('Access-Control-Expose-Headers', 'X-Supabase-Api-Version');
@@ -211,6 +212,12 @@ async function runChecks() {
   const saved = JSON.stringify({ access_token: tokenA, refresh_token: 'mock-refresh-a', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: users['student-a'] });
   const callback = (kind) => `${origin}/#access_token=${tokenB}&refresh_token=mock-refresh-b&expires_in=3600&token_type=bearer&type=${kind}`;
   await send('Page.enable'); await send('Runtime.enable');
+  if (learnerDelivery) {
+    const { checkLearnerProjectDelivery } = await import('./learnerProjectDelivery.mjs');
+    const sessionA = JSON.parse(saved);
+    const sessionB = { ...sessionA, access_token: tokenB, user: users['student-b'] };
+    return checkLearnerProjectDelivery({ home, send, navigate, origin, evaluate, clickText, waitFor, socket, sessionA, sessionB });
+  }
   if (privacy) {
     const { checkReflectionPrivacy } = await import('./reflectionPrivacy.mjs');
     const sessionA = JSON.parse(saved);

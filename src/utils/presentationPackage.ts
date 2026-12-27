@@ -1,3 +1,4 @@
+import { projectForLearner } from './learnerProject';
 import type { Project } from '../types/project';
 import { downloadTextFile, sanitizeFileBaseName } from './exportImport';
 
@@ -449,7 +450,8 @@ Current limitations:
 `;
 }
 
-export function exportPresentationPackage(project: Project) {
+export function exportPresentationPackage(source: Project) {
+  const project = projectForLearner(source);
   const baseName = getPackageBaseName(project);
   const jsonFileName = `${baseName}-project.json`;
   downloadTextFile(`${baseName}-index.html`, createPresentationHtml(project, jsonFileName), 'text/html');

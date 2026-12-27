@@ -11,6 +11,8 @@ import type {
   CloudProjectWithProfile,
   SavedProjectSummary
 } from '../types/cloudProject';
+import { isLearnerProject, learnerLabels, type LearnerProjectRecord } from '../utils/learnerProject';
+import { readLearnerSnapshot, resolveLearnerMedia } from './learnerDelivery';
 import { validateProjectData } from '../utils/validation';
 
 const PROJECT_LIST_TIMEOUT_MS = 15_000;
@@ -34,6 +36,8 @@ type UpdateCloudProjectStatusParams = {
 };
 
 type LoadCloudProjectParams = {
+  publishedOnly?: boolean;
+  signal?: AbortSignal;
   userId: string;
   projectId: string;
 };
@@ -198,12 +202,13 @@ function mapSavedProjectSummaryRow(row: SavedProjectSummaryRow): SavedProjectSum
 }
 
 function getProjectTitle(project: Project) {
-  const trimmed = project.name.trim();
+  const trimmed = learnerLabels(project).name.trim();
   return trimmed || 'Untitled Project';
 }
 
 function getProjectDescription(project: Project) {
-  return normalizeOptionalText(project.projectObjective ?? project.description);
+  const labels = learnerLabels(project);
+  return normalizeOptionalText(labels.projectObjective ?? labels.description);
 }
 
 function getProjectThumbnail(project: Project) {
@@ -234,6 +239,7 @@ export async function saveProjectToCloud({
   status,
   isCurrent
 }: SaveProjectToCloudParams): Promise<CloudProject> {
+  if (isLearnerProject(project)) throw new Error('Open the original project or save a separate copy before editing.');
   const client = requireSupabaseClient();
   if (isCurrent && !isCurrent()) throw new Error('The account or project changed before saving.');
   const cloudProjectId = existingProjectId || newProjectId || createCloudProjectId();
@@ -472,42 +478,22 @@ export async function loadPublishedProjects(
   return filteredProjects;
 }
 
-export async function loadPublishedProjectById(projectId: string): Promise<CloudProject> {
-  const client = requireSupabaseClient();
-  const { data, error } = await client
-    .from('projects')
-    .select('id,user_id,title,description,thumbnail_url,status,project_data,created_at,updated_at')
-    .eq('id', projectId)
-    .eq('status', 'published')
-    .single();
-
-  if (error) {
-    console.error('[explore] failed to load published project detail', {
-      projectId,
-      message: error.message,
-      details: error.details,
-      hint: error.hint,
-      code: error.code,
-      raw: error
-    });
-    throw error;
-  }
-
-  const project = mapProjectRow(data as ProjectRow);
-  return { ...project, project_data: await resolveProjectMedia(project.project_data, downloadProjectImage) };
+export async function loadPublishedProjectById(projectId: string, signal?: AbortSignal): Promise<LearnerProjectRecord> {
+  const { project } = await withProjectRequestTimeout(
+    requestSignal => readLearnerSnapshot({ projectId }, requestSignal), PROJECT_DETAIL_TIMEOUT_MS, signal
+  );
+  return resolveLearnerMedia(project, undefined, signal);
 }
 
-export async function loadCloudProject({ userId, projectId }: LoadCloudProjectParams): Promise<CloudProject> {
+export async function loadCloudProject({ userId, projectId, publishedOnly, signal }: LoadCloudProjectParams): Promise<CloudProject> {
   const client = requireSupabaseClient();
   const { data, error, status } = await withProjectRequestTimeout(
-    (signal) => client
-      .from('projects')
-      .select('*')
-      .eq('id', projectId)
-      .eq('user_id', userId)
-      .abortSignal(signal)
-      .single(),
-    PROJECT_DETAIL_TIMEOUT_MS
+    requestSignal => {
+      const query = client.from('projects').select('*').eq('id', projectId).eq('user_id', userId);
+      if (publishedOnly) query.eq('status', 'published');
+      return query.abortSignal(requestSignal).single();
+    },
+    PROJECT_DETAIL_TIMEOUT_MS, signal
   );
 
   if (error) {
@@ -516,6 +502,9 @@ export async function loadCloudProject({ userId, projectId }: LoadCloudProjectPa
   }
 
   const project = mapProjectRow(data as ProjectRow);
+  if (project.id !== projectId || project.user_id !== userId || (publishedOnly && project.status !== 'published')) {
+    throw new Error('The requested project is unavailable.');
+  }
   return { ...project, project_data: await resolveProjectMedia(project.project_data, downloadProjectImage) };
 }
 

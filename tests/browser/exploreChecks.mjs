@@ -41,16 +41,20 @@ function mockExplore() {
     if (url.pathname === '/rest/v1/public_creator_profiles') {
       return Response.json([{ user_id: 'author', display_name: 'Test Creator' }]);
     }
-    if (url.pathname !== '/rest/v1/projects') return original(input, options);
-    const params = url.searchParams;
-    if (params.has('id')) {
-      state.details.push(params.get('id'));
+    // Count the new projected endpoint and reject any direct detail fallback.
+    if (url.pathname === '/api/published-project') {
+      const { projectId } = JSON.parse(options.body);
+      state.details.push('eq.' + projectId);
       if (state.stallDetail) await new Promise(resolve => { state.releaseDetail = resolve; });
-      return Response.json({ ...rows[0], project_data: {
+      const project = { id: projectId, user_id: 'author', status: 'published', title: 'Moon', project_data: {
         id: 'Moon', name: 'Moon', activeSceneId: 'scene',
         scenes: [{ id: 'scene', name: 'Moon', mediaType: 'image', panoramaUrl: rows[0].thumbnail_url, hotspots: [] }]
-      } });
+      } };
+      return Response.json({ chunk: JSON.stringify({ project }), nextOffset: null, version: 'a'.repeat(64) });
     }
+    if (url.pathname !== '/rest/v1/projects') return original(input, options);
+    const params = url.searchParams;
+    if (params.has('id')) { state.details.push('unexpected direct detail'); throw new Error('Direct public read'); }
     const request = { select: params.get('select'), signal: options.signal };
     state.lists.push(request);
     if (state.stall) {

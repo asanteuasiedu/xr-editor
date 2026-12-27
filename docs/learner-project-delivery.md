@@ -1,0 +1,45 @@
+# Update 04A.2 learner delivery review
+
+## What crosses each boundary
+
+| Workflow | Source, authorization and browser data |
+| --- | --- |
+| Create, import, recover | The editor builds a Project or validates an editable JSON file. Recovery uses the existing account-scoped local draft and cloud receipt. The editor retains supported authoring fields. A playback file with `delivery: "learner"` cannot be restored as a draft or imported as an editable project. |
+| Save, publish, unpublish | `saveProjectToCloud` stores the authored project with durable media references. Owner and optimistic revision filters remain on updates. `updateCloudProjectStatus` changes status within the owner scope. Creation uses a fresh cloud ID. |
+| Saved projects and owner details | `loadUserProjects` selects id, user_id, title, description, status and timestamps. `loadCloudProject` requests the full record by project and current owner ID, checks the result and resolves active media. Owner analytics can request this same detail. Prior revision images are resolved separately for editing. |
+| Owner presentation | The owner has already received the editable project. Presentation uses it in memory. No projected data replaces it on return to edit mode. |
+| Explore list | `loadPublishedProjects` selects published summary fields including thumbnail_url and fetches public profile fields as a batch. The list does not request project_data. |
+| Explore selection by owner | The selection must match the signed-in account. The editor detail query includes project ID, user ID and published status. Signing in while viewing a public copy requires a full owner reload before editing. These UI checks do not replace database authorization. |
+| Explore selection by guest or non-owner | `loadPublishedProjectById` calls `/api/published-project`. The server uses existing anonymous credentials to select id, user_id, title, status, project_data and updated_at for one published ID. It checks the result and projects before serialization. A failure does not trigger a canonical read. |
+| Classroom links | `/classroom/:shareSlug` calls `/api/classroom-project`. The server uses the existing IP rate limit, active slug, classroom and project relationship, owner and draft/published status checks, and rechecks both versions. Authorized guests and signed-in learners receive the same projection. The classroom schema here has an active flag and no separate expiry field. |
+| Media | Active image zones and panoramas use existing data URLs, asset paths or storage references. Public reads retain existing storage authorization. `/api/classroom-media` checks the current authorized project, owner and path before signing an active reference for 300 seconds, then rechecks the relationship. It declines revision-only images and masks. A historical image still in active use is playable. |
+| Save a Copy | Only an explicit signed-in non-owner action creates a new editable draft from playable content. It receives a new local and cloud identity. The source project, scene and zone IDs in the delivered experience stay unchanged. Classroom viewers do not receive this action. |
+| Exports and third-party content | Full editor JSON retains revision history. `exportPresentationPackage` projects its JSON before download. This standalone helper has no active editor call site and its viewer only implements a subset of the main player. External featured experiences use their own iframe or new tab and do not receive native project JSON. |
+
+## Playback contract
+
+- `projectForLearner` validates the existing format and reconstructs project ID, title, description, Learning Goal, author or organization, active scene, and ordered scenes. It retains scene IDs, names, image media type and active panorama URLs. There is no independent initial camera direction field in the current format.
+- Each zone retains ID, type, title, body or caption, point or polygon shape, angular yaw and pitch, polygon vertices, zone type and intent, difficulty, interaction and completion rules, and reward type, message, points and badge ID. Type-specific fields include navigation targets, external links, image URLs, question and reflection prompts, reflection placeholder, choices, answer index and feedback. The current schema has no native audio or video zone. External media links remain available.
+- The delivery envelope retains cloud ID, owner ID, title and status. Classroom context retains ID, name, share slug, active flag, project ID and owner ID for relationship checks, access and analytics. Snapshot versions bind serialized content and source revision data. Both clients limit each chunk to 524,288 characters and the transfer to 256 chunks, checking offsets and a consistent version. Large inline projects can require several server reads.
+- The projection excludes AI prompts and instructions, flags, attempt counts, models, revision identifiers and ancestry, past images, masks, selections, editor-only grade and subject fields, unknown metadata and learner responses. Generated drafts no longer infer public text from the AI instruction. The comparison for older defaults covers exact matches to the original or current first-scene prompt and the former seven-word title rule. It cannot recognize every transformed copy. Review matching titles or objectives that were deliberately authored with identical text.
+- Reflection input, progress and analytics remain separate from the project. The learner marker is an accidental-write guard, not a credential. The projection has no renderer, DOM or device dependency.
+
+## Separate infrastructure review required for full enforcement
+
+No database change is included. Confirm the deployed policies and grants in an authorized staging environment before planning a migration.
+
+1. `add_published_project_explore_policy.sql` grants table SELECT to anonymous and authenticated roles and permits published rows. If deployed as written, a direct read can still obtain canonical JSON. Restrict ordinary reads of the base table to owners under RLS and preserve existing owner insert, update and returning behavior. Authenticated learners share a database role with owners, so simply revoking a column for everyone can break the editor.
+2. Provide a published-only metadata view or restricted function for discovery. Keep the existing listing fields and search behavior. Review historical titles, descriptions and thumbnails for previously copied prompts or inappropriate media. Existing metadata-only listings cannot detect copies by inspecting the originating private prompt.
+3. Before withdrawing direct published access, give the playback server an approved published-only read path, such as a narrowly granted server-only function. Keep explicit publication checks on each chunk. The current anonymous server query depends on the same grant as ordinary published reads. Update the list and server together and validate published analytics insert checks that reference `projects`.
+4. Review `allow_shared_project_media.sql` separately. The published storage helper currently includes revision and mask paths. Limit shared reads to active panoramas and active image zones while retaining owner-only history access and existing path restrictions. Verify legacy paths, current paths and media reused in multiple scenes.
+5. Test with synthetic anonymous, signed-in non-owner and owner accounts before rollout. Verify allowed owner saves and publication transitions, denied private or revoked reads, active classroom access and aggregate analytics. Have a rollback plan for the coordinated app and database changes.
+
+Local scoring requires `correctAnswerIndex` and the choices in the browser. For protected assessments, a future service should authorize each attempt against a project version, evaluate the chosen option server-side and return only permitted feedback and progress. This update leaves scoring, eligibility and completion unchanged.
+
+## Vercel preview checklist
+
+- Use a preview connected exclusively to synthetic test data. Confirm both API routes resolve their shared TypeScript imports, existing server configuration is available, and responses carry private no-store headers.
+- Open a public project as guest and non-owner. Inspect the response and reassemble large chunks. Verify no prompts, masks or revision-only paths, no direct canonical request, and no detail requests while browsing. Check cancellation, unpublish during transfer and a missing project.
+- Open active, disabled and incorrect classroom links. Verify active media works, history-only media is denied, and a version change prevents mixed chunks.
+- Open the same project as owner, present, return, edit, save, reopen and export. Verify revision restoration and attribution. Sign in during guest playback and verify full owner reload. Save a separate account copy as a non-owner.
+- Check actual mobile touch, native zoom, fullscreen, scene links, quiz feedback, reflection privacy, classroom analytics and CSV. Verify browser logs and the published and classroom endpoints only with synthetic input.

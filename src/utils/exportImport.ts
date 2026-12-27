@@ -1,3 +1,4 @@
+import { isLearnerProject } from './learnerProject';
 import type { Project } from '../types/project';
 import { validateProjectData } from './validation';
 
@@ -48,6 +49,7 @@ export async function importProjectFromFile(file: File): Promise<Project> {
     throw new Error('Invalid JSON syntax. Please select a valid .json file.');
   }
 
+  if (isLearnerProject(parsed)) throw new Error('Import the editable project export instead of a presentation package.');
   const validated = validateProjectData(parsed);
   if (!validated.ok) {
     throw new Error(`Invalid project structure: ${validated.error}`);

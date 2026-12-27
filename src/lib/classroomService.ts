@@ -1,12 +1,11 @@
 import { authConfigurationError, supabase } from './supabaseClient';
-import { resolveProjectMedia } from './projectMedia';
-import { downloadProjectImage } from './projectMediaStorage';
+import { readLearnerSnapshot, resolveLearnerMedia } from './learnerDelivery';
 import type {
+  LearnerClassroom,
   ClassroomProjectLoadResult,
   CreateProjectClassroomInput,
   ProjectClassroom
 } from '../types/classroom';
-import { validateProjectData } from '../utils/validation';
 
 type ClassroomRow = {
   id: string;
@@ -308,42 +307,12 @@ export async function deleteProjectClassroom(classroomId: string): Promise<void>
 }
 
 async function loadClassroomSnapshot(slug: string): Promise<ClassroomProjectLoadResult> {
-  let offset = 0;
-  let version: string | undefined;
-  const chunks: string[] = [];
-  for (let index = 0; index < 256; index += 1) {
-    const response = await fetch('/api/classroom-project', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slug, offset, version }), cache: 'no-store', referrerPolicy: 'no-referrer'
-    });
-    if (response.status === 404) throw new Error('This classroom link is unavailable.');
-    if (response.status === 429) throw new Error('Too many classroom requests. Try again shortly.');
-    if (!response.ok) throw new Error('Unable to load this classroom experience. Please try again.');
-    const part = await response.json() as { chunk?: unknown; nextOffset?: unknown; version?: unknown };
-    if (typeof part.chunk !== 'string' || part.chunk.length > 512 * 1024 ||
-      typeof part.version !== 'string' || !/^[0-9a-f]{64}$/.test(part.version) ||
-      (version && part.version !== version)) throw new Error('Unable to load this classroom experience. Please try again.');
-    version = part.version;
-    chunks.push(part.chunk);
-    const end = offset + part.chunk.length;
-    if (part.nextOffset === null) {
-      let result: ClassroomProjectLoadResult;
-      try { result = JSON.parse(chunks.join('')) as ClassroomProjectLoadResult; }
-      catch { throw new Error('Unable to load this classroom experience. Please try again.'); }
-      if (!result?.classroom?.is_active || result.classroom.share_slug !== slug ||
-        !result.project || result.classroom.project_id !== result.project.id ||
-        result.classroom.owner_user_id !== result.project.user_id) throw new Error('This classroom link is unavailable.');
-      const validated = validateProjectData(result.project.project_data);
-      if (!validated.ok) throw new Error('This classroom experience could not be loaded.');
-      return { classroom: result.classroom, project: { ...result.project, project_data: validated.value } };
-    }
-    if (!part.chunk.length || part.nextOffset !== end) throw new Error('Unable to load this classroom experience. Please try again.');
-    offset = end;
-  }
-  throw new Error('This classroom experience is too large to load.');
+  const { classroom, project } = await readLearnerSnapshot({ slug });
+  if (!classroom) throw new Error('This classroom link is unavailable.');
+  return { classroom, project };
 }
 
-export async function loadClassroomBySlug(shareSlug: string): Promise<ProjectClassroom | null> {
+export async function loadClassroomBySlug(shareSlug: string): Promise<LearnerClassroom | null> {
   const slug = shareSlug.trim();
   if (!slug) return null;
   try { return (await loadClassroomSnapshot(slug)).classroom; }
@@ -359,6 +328,6 @@ export async function loadClassroomProjectBySlug(shareSlug: string): Promise<Cla
   const result = await loadClassroomSnapshot(slug);
   return {
     classroom: result.classroom,
-    project: { ...result.project, project_data: await resolveProjectMedia(result.project.project_data, (reference) => downloadProjectImage(reference, slug)) }
+    project: await resolveLearnerMedia(result.project, slug)
   };
 }

@@ -1,3 +1,4 @@
+import { isLearnerProject } from './learnerProject';
 import type { Project } from '../types/project';
 import { createCloudProjectId } from './cloudProjectLink';
 import { validateProjectData } from './validation';
@@ -30,7 +31,9 @@ export function loadLocalDraft(userId: string | null): LocalDraftLoadResult {
     const key = projectKey(scope, current);
     const raw = window.localStorage.getItem(key);
     if (!raw) return { restored: false, project: null };
-    const validated = validateProjectData(JSON.parse(raw) as unknown);
+    const parsed: unknown = JSON.parse(raw);
+    if (isLearnerProject(parsed)) return { restored: false, project: null };
+    const validated = validateProjectData(parsed);
     if (!validated.ok || validated.value.id !== current) return { restored: false, project: null };
     const receipt = window.localStorage.getItem(key + ':revision');
     // Legacy drafts have no revision. Retain their exact value until the next autosave.
@@ -51,7 +54,7 @@ export function loadLocalDraft(userId: string | null): LocalDraftLoadResult {
 }
 
 export function saveLocalDraft(project: Project, userId: string | null, cloud?: DraftCloudVersion): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || isLearnerProject(project)) return false;
   try {
     const scope = scopeKey(userId);
     const key = projectKey(scope, project.id);

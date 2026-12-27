@@ -14,7 +14,12 @@ export function createHomeFixture() {
       const id = params.get('id')?.slice(3);
       const row = rows.get(id);
       if (method === 'GET' && params.get('status') === 'eq.published') {
-        if (id) return id === this.published.id ? send(this.published) : send({},403);
+        if (id) {
+          // The server's anonymous maybeSingle reads a list. A signed-in
+          // owner may select their own published record with single().
+          if (params.has('user_id')) return owner && owner === row?.user_id && row.status === 'published' ? send(row) : send({}, 403);
+          return send(id === this.published.id && this.published.status === 'published' ? [this.published] : []);
+        }
         if (this.hold) await new Promise(resolve => { this.release = resolve; });
         const { project_data, ...summary } = this.published;
         return send([summary]);

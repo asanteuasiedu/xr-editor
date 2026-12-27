@@ -37,7 +37,8 @@ function reset() {
   classroom = { id: '33333333-3333-4333-8333-333333333333', project_id: projectId, owner_user_id: owner, name: 'Test group', share_slug: slug,
     description: null, is_active: true, created_at: '2025-01-01', updated_at: '2025-01-01' };
   project = { id: projectId, user_id: owner, title: 'Test', description: null, status: 'draft',
-    project_data: { scenes: [{ panoramaUrl: reference, hotspots: [], imageRevisions: [] }] }, thumbnail_url: null,
+    project_data: { id: 'local', name: 'Test', activeSceneId: 'scene',
+      scenes: [{ id: 'scene', name: 'Scene', panoramaUrl: reference, hotspots: [], imageRevisions: [] }] }, thumbnail_url: null,
     created_at: '2025-01-01', updated_at: '2025-01-01' };
   limit = true; signCalls = 0; deactivateAfterSign = false; deactivateAfterProjectRead = false; lastRateHash = null;
 }
@@ -111,13 +112,27 @@ test('the Vercel client IP takes precedence and viewers at the same IP share a r
   assert.equal((await invoke(media, { slug, reference }, { 'x-vercel-forwarded-for': 'not-an-ip' })).code, 503);
 });
 
-test('legacy revision, image-zone, and mask references must belong to the shared project', () => {
+test('only currently used legacy image references are signed, never revision-only assets or masks', async () => {
   reset(); const legacy = `supabase-storage://scene-revisions/${owner}/legacy-revision`;
-  project.project_data.scenes[0].hotspots.push({ imageUrl: legacy });
+  project.project_data.scenes[0].hotspots.push({ id: 'zone', type: 'image', title: 'Photo', body: 'Caption', yaw: 0, pitch: 0, imageUrl: legacy });
   assert.equal(authorizedMediaPath(project, legacy), `${owner}/legacy-revision`);
   project.project_data.scenes[0].hotspots = [];
-  project.project_data.scenes[0].imageRevisions.push({ imageUrl: reference, selection: { maskUrl: legacy } });
-  assert.equal(authorizedMediaPath(project, legacy), `${owner}/legacy-revision`);
+  project.project_data.scenes[0].hotspots.push({
+    id: 'old-photo', type: 'info', title: 'Converted zone', body: 'Details', yaw: 0, pitch: 0, imageUrl: legacy
+  });
+  assert.equal((await invoke(media, { slug, reference: legacy })).code, 404);
+  project.project_data.scenes[0].hotspots = [];
+  // The same path loses permission when only editing history references it.
+  const prior = `supabase-storage://scene-revisions/${owner}/prior`;
+  project.project_data.scenes[0].imageRevisions.push({
+    id: 'rev', parentRevisionId: null, operation: 'initial', createdAt: '2025-01-01', prompt: 'Private',
+    imageUrl: prior, selection: { type: 'mask', maskUrl: legacy }
+  });
+  for (const hidden of [prior, legacy]) {
+    assert.equal(authorizedMediaPath(project, hidden), null);
+    assert.equal((await invoke(media, { slug, reference: hidden })).code, 404);
+  }
+  assert.equal(signCalls, 0);
   assert.equal(authorizedMediaPath(project, `supabase-storage://scene-revisions/${owner}/../legacy-revision`), null);
   assert.equal(authorizedMediaPath(project, `supabase-storage://scene-revisions/${owner}/legacy-revision//extra`), null);
   assert.equal(authorizedMediaPath(project, `${reference}/`), null);
